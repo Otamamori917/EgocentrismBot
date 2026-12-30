@@ -14,9 +14,12 @@ import random
 import economy
 from admin import register_admin
 from games import register_games
+from replies import register_windows, reply
 from logbook import register_logbook
 from trade import register_trade
 from lookaround import register_lookaround, LOOK_LIMIT, LOOK_WINDOW
+from clearing import register_clearing
+
 
 load_dotenv()
 TOKEN: Final[str] = os.getenv('DISCORD_TOKEN')
@@ -294,11 +297,11 @@ async def show_help(ctx):
     content = ("**$help** - Shows this list\n"
                "**$duel @user** - Orbit Duel\n"
                "**$quickdraw @user** - Quick Draw\n"
-               f"**$assimilate** - Reply to a message to assimilate it ({assimilate_status})\n"
-               f"**$lookaround** - Look around ({look_status})\n"
-               "**$inventory** - Your lunar coins, equipment and items\n"
-               "**$logbook** - What each item does\n"
-               "**$trade @user** - Trade items, equipment and coins\n\n"
+               f"**$assimilate** - Reply to a message to assimilate it ({assimilate_status})\n\n"
+               f"**$lookaround** - Look around and find stuff to DO!! ({look_status})\n\n"
+               "**$inventory** - Your lunar coins, equipment and items\n\n"
+               "**$logbook** - Stats of items and enemies you may find\n\n"
+               "**$trade @user** - Trade items, equipment and coins\n\n\n"
                "**Admin only**\n"
                f"**$delay <seconds>** - Time before a message is converted (now {conversion_delay:g}s)\n"
                #"**$attachments** - Toggles copying attachments and links "
@@ -310,7 +313,7 @@ async def show_help(ctx):
                "**$restock @user** - Refill look around uses\n"
                "**$wipe @user** - Erase a player's coins, items and timers\n"
                f"**$looklimit** - Toggles the look around limit (now {'on' if economy.look_limit_enabled else 'off'})")
-    await reply_embed(ctx, content, 'Commands')
+    await reply(ctx, create_fancy_embed(ctx.author, discord.Color.dark_red(), 'Commands', content))
 
 
 @bot.command()
@@ -355,11 +358,13 @@ async def on_ready() -> None:
         convert_queue.start()
 
 
+register_windows(bot, create_fancy_embed)
 register_games(bot, create_fancy_embed)
 register_lookaround(bot, create_fancy_embed)
 register_logbook(bot, create_fancy_embed)
 register_trade(bot, create_fancy_embed)
 register_admin(bot, create_fancy_embed, OWNER_IDS)
+register_clearing(bot)
 
 
 def main() -> None:

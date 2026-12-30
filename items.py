@@ -14,7 +14,12 @@ ITEMS: Final[dict] = {
     'stone_pauldron': ('Stone Flux Pauldron', 1586969949799457021, False),
     'corpsebloom': ('Corpsebloom', 1586970066929459201, False),
     'crown': ('Brittle Crown', 1587061684197925015, True),
+    'glass': ('Shaped Glass', 1587229567351914616, False),
+    'pearl': ('Pearl', 1587650753579720704, True),
+    'irradiant': ('Irradiant Pearl', 1587650828485926922, True),
 }
+
+SPECIAL: Final[tuple] = ('pearl', 'irradiant')
 
 EQUIPMENT: Final[dict] = {
     'effigyofgrief': ('Effigy of Grief', 1586970158646431847, False),
@@ -24,18 +29,24 @@ EQUIPMENT: Final[dict] = {
 
 ALIASES: Final[dict] = {
     'egocentrism': 'ego', 'effigy': 'effigyofgrief', 'bloom': 'corpsebloom',
-    'light': 'light_pauldron', 'stone': 'stone_pauldron', 'glass': 'tithe', 'brittle': 'crown',
+    'light': 'light_pauldron', 'stone': 'stone_pauldron', 'shaped': 'glass', 'shaped_glass': 'glass', 'brittle': 'crown',
 }
 
 ALL: Final[dict] = {**ITEMS, **EQUIPMENT}
 
+LIMITS: Final[dict] = {'glass': 19}
+
+
+def icon(key):
+    emoji = ALL[key][1]
+    return emoji if isinstance(emoji, str) else f'<:{key}:{emoji}>'
+
 
 def label(key):
-    name, emoji_id, _ = ALL[key]
-    return f'<:{key}:{emoji_id}> {name}'
+    return f'{icon(key)} {ALL[key][0]}'
 
 
 def random_lunar(exclude=None, passive_only=False):
-    pool = [key for key in (ITEMS if passive_only else ALL) if key != exclude]
+    pool = [key for key in (ITEMS if passive_only else ALL) if key != exclude and key not in SPECIAL]
     weights = [RARE_WEIGHT if ALL[key][2] else COMMON_WEIGHT for key in pool]
     return random.choices(pool, weights=weights)[0]

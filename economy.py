@@ -7,16 +7,30 @@ import items
 DB_FILE: Final[str] = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ego.db')
 TIMER_WINDOW: Final[int] = 2 * 60 * 60
 look_limit_enabled: bool = True
-CROWN_EARN: Final[float] = 3.0
-CROWN_EARN_STEP: Final[float] = 0.5
+CROWN_EARN: Final[float] = 2.0
+CROWN_EARN_STEP: Final[float] = 0.25
 CROWN_LOSS: Final[float] = 2.0
 CROWN_LOSS_STEP: Final[float] = 0.25
 
+POD: Final[str] = '<:pod:1587643672089067536>'
+POOL: Final[str] = '<:pool:1587645381116821726>'
+SHRINE: Final[str] = '<:shrine:1587646793645293761>'
+BAZAAR_PORTAL: Final[str] = '<:bazaar_portal:1587648517642387527>'
+BAZAAR_SHOPKEEPER: Final[str] = '<:bazaar_shopkeeper:1587650501040803942>'
+BAZAAR_SHRINE: Final[str] = '<:bazaar_shrine:1587649307580956835>'
 COIN: Final[str] = '<:lunarcoin:1586839602625388757>'
 EGO: Final[str] = '<:ego:1586839321476989039>'
 LEMURIAN: Final[str] = '<:lemurian:1586853235744837765>'
 ELDER_LEMURIAN: Final[str] = '<:elder_lemurian:1586853122331123883>'
 BEETLE: Final[str] = '<:beetle:1586852979351355565>'
+BEETLE_GUARD: Final[str] = '<:guard:1587341045455126548>'
+BEETLE_QUEEN: Final[str] = '<:queen:1587341105685467227>'
+CHILD: Final[str] = '<:child:1587368304203534437>'
+PARENT: Final[str] = '<:parent:1587368429671817347>'
+GRANDPARENT: Final[str] = '<:grand:1587368504011661453>'
+LESSER: Final[str] = '<:lesser:1587577192680788060>'
+GREATER: Final[str] = '<:greater:1587577396855574609>'
+GROVETENDER: Final[str] = '<:grovetender:1587577480628408412>'
 
 db = sqlite3.connect(DB_FILE)
 with db:
@@ -26,6 +40,20 @@ with db:
                'PRIMARY KEY (user_id, item))')
     db.execute('CREATE TABLE IF NOT EXISTS timers (user_id INTEGER, name TEXT, started REAL NOT NULL, '
                'uses INTEGER NOT NULL, PRIMARY KEY (user_id, name))')
+
+
+with db:
+    db.execute('CREATE TABLE IF NOT EXISTS intros (channel_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL)')
+
+
+def get_intro(channel_id):
+    row = db.execute('SELECT message_id FROM intros WHERE channel_id = ?', (channel_id,)).fetchone()
+    return row[0] if row else None
+
+
+def set_intro(channel_id, message_id):
+    with db:
+        db.execute('INSERT OR REPLACE INTO intros VALUES (?, ?)', (channel_id, message_id))
 
 
 def ensure_user(user_id):
@@ -109,8 +137,17 @@ def get_items(user_id):
     return dict(db.execute('SELECT item, amount FROM items WHERE user_id = ? ORDER BY item', (user_id,)).fetchall())
 
 
+def at_limit(user_id, key):
+    return key in items.LIMITS and get_items(user_id).get(key, 0) >= items.LIMITS[key]
+
+
+def limit_text(key):
+    return f'You already hold {items.LIMITS[key]}x {items.label(key)}, the most anyone can.'
+
+
 def change_item(user_id, key, amount):
     total = max(0, get_items(user_id).get(key, 0) + amount)
+    total = min(total, items.LIMITS.get(key, total))
     with db:
         if total:
             db.execute('INSERT OR REPLACE INTO items VALUES (?, ?, ?)', (user_id, key, total))
@@ -124,6 +161,8 @@ def give_lunar(user_id, key):
         old = get_equipment(user_id)
         set_equipment(user_id, key)
         return f'You equipped {items.label(key)}' + (f', dropping {items.label(old)}.' if old else '.')
+    if at_limit(user_id, key):
+        return limit_text(key)
     change_item(user_id, key, 1)
     return f'You got {items.label(key)}.'
 
@@ -152,6 +191,9 @@ def trade(first, first_offer, second, second_offer):
             return user_id, '{} no longer has everything they offered.'
         if received['equipment'] and equipment and not offer['equipment']:
             return user_id, '{} already holds equipment and must trade it away to receive another.'
+        for key, amount in received['items'].items():
+            if key in items.LIMITS and owned.get(key, 0) - offer['items'].get(key, 0) + amount > items.LIMITS[key]:
+                return user_id, '{} ' + f'cannot hold more than {items.LIMITS[key]}x {items.label(key)}.'
 
     with db:
         for user_id, offer, _, _ in sides:

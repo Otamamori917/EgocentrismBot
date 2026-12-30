@@ -1,5 +1,6 @@
 from typing import Final, Optional, Union
 import discord
+import clearing
 import economy
 import items
 from games import busy_players, ChallengeView
@@ -54,7 +55,7 @@ class OfferItemView(discord.ui.View):
         super().__init__(timeout=TRADE_TIME)
         select = discord.ui.Select(placeholder='Add one of...', options=[
             discord.SelectOption(label=items.ALL[key][0], value=key,
-                                 emoji=discord.PartialEmoji(name=key, id=items.ALL[key][1]))
+                                 emoji=discord.PartialEmoji.from_str(items.icon(key)))
             for key in keys])
 
         async def callback(interaction):
@@ -177,10 +178,12 @@ def register_trade(bot, create_fancy_embed):
             return
 
         busy_players.update((ctx.author.id, other.id))
+        message = None
         try:
             challenge = ChallengeView(ctx.author, other, TRADE_RULES)
             text = f'{other.mention}, **{ctx.author.display_name}** wants to trade!'
             message = await ctx.send(embed=make_embed(ctx.author, 'Trade', text), view=challenge)
+            clearing.hold(message)
             await challenge.wait()
             if not challenge.accepted:
                 result = 'Trade declined.' if challenge.accepted is False else 'Trade request expired.'
@@ -197,4 +200,5 @@ def register_trade(bot, create_fancy_embed):
                 final = make_embed(ctx.author, 'Trade', view.result or 'Trade timed out.')
             await message.edit(embed=final, view=None)
         finally:
+            clearing.release(message)
             busy_players.difference_update((ctx.author.id, other.id))

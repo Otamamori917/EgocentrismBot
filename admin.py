@@ -49,7 +49,8 @@ def register_admin(bot, create_fancy_embed, owner_ids):
             economy.set_equipment(user_id, None)
             return f'lost {items.label(thing)}'
         total = economy.change_item(user_id, thing, amount)
-        return f'now has {total}x {items.label(thing)}'
+        limit = f' (the limit is {items.LIMITS[thing]})' if total == items.LIMITS.get(thing) else ''
+        return f'now has {total}x {items.label(thing)}{limit}'
 
     async def run(ctx, user, thing, amount, sign):
         if ctx.author.id not in owner_ids:
