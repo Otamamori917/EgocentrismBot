@@ -18,6 +18,7 @@ SHRINE: Final[str] = '<:shrine:1587646793645293761>'
 BAZAAR_PORTAL: Final[str] = '<:bazaar_portal:1587648517642387527>'
 BAZAAR_SHOPKEEPER: Final[str] = '<:bazaar_shopkeeper:1587650501040803942>'
 BAZAAR_SHRINE: Final[str] = '<:bazaar_shrine:1587649307580956835>'
+SEER: Final[str] = '<:seer:1587728046842970232>'
 COIN: Final[str] = '<:lunarcoin:1586839602625388757>'
 EGO: Final[str] = '<:ego:1586839321476989039>'
 LEMURIAN: Final[str] = '<:lemurian:1586853235744837765>'
@@ -54,6 +55,44 @@ def get_intro(channel_id):
 def set_intro(channel_id, message_id):
     with db:
         db.execute('INSERT OR REPLACE INTO intros VALUES (?, ?)', (channel_id, message_id))
+
+
+with db:
+    db.execute('CREATE TABLE IF NOT EXISTS seers (user_id INTEGER PRIMARY KEY, kind TEXT NOT NULL)')
+
+
+def get_seer(user_id):
+    row = db.execute('SELECT kind FROM seers WHERE user_id = ?', (user_id,)).fetchone()
+    return row[0] if row else None
+
+
+def set_seer(user_id, kind):
+    with db:
+        db.execute('INSERT OR REPLACE INTO seers VALUES (?, ?)', (user_id, kind))
+
+
+def take_seer(user_id):
+    kind = get_seer(user_id)
+    with db:
+        db.execute('DELETE FROM seers WHERE user_id = ?', (user_id,))
+    return kind
+
+
+with db:
+    db.execute('CREATE TABLE IF NOT EXISTS morphs (user_id INTEGER PRIMARY KEY, kind TEXT NOT NULL)')
+
+
+def get_morph(user_id):
+    row = db.execute('SELECT kind FROM morphs WHERE user_id = ?', (user_id,)).fetchone()
+    return row[0] if row else None
+
+
+def set_morph(user_id, kind):
+    with db:
+        if kind:
+            db.execute('INSERT OR REPLACE INTO morphs VALUES (?, ?)', (user_id, kind))
+        else:
+            db.execute('DELETE FROM morphs WHERE user_id = ?', (user_id,))
 
 
 def ensure_user(user_id):
@@ -221,5 +260,5 @@ def reset_timer(user_id, name):
 
 def wipe(user_id):
     with db:
-        for table in ('users', 'items', 'timers'):
+        for table in ('users', 'items', 'timers', 'seers', 'morphs'):
             db.execute(f'DELETE FROM {table} WHERE user_id = ?', (user_id,))

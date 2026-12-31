@@ -28,12 +28,34 @@ DESCRIPTIONS: Final[dict] = {
     'irradiant': 'Health and damage are 10% higher (+5% per extra), applied after all other items. Hit and item '
                  'chances are 5% higher, with each extra adding less, up to 25%. Also +1 bomb storage and +1 bomb '
                  'per orbit for each. Only from a Cleansing Pool. Cannot be sold.',
+    'gland': "Summon a Beetle Guard ally. Takes your turn, 1 use per fight (+1 per extra), up to 2 guards at once, "
+             '8 round recharge, not in the first 3 rounds. Drops from the Beetle Queen. Can be traded, not sold.',
+    'armor': "Each time you're hit you gain Rage until the battle ends: +1% damage and hit chance (+1% per extra). "
+             "Rage can't raise hit chance above 80%. Drops from the Elder Lemurian. Can be traded, not sold.",
+    'planula': 'When you take damage, 20% chance to heal 10% (+3.5% per extra) of it. Drops from the Grandparent. '
+               'Can be traded, not sold.',
+    'disciple': 'When you Wait, send 1-2 minor wisps (+1 to the max per extra). Each has a 50% chance to hit for 0.6 damage, '
+                'then stays 1 round with a 15% chance to hit again for 0.4. Drops from the Grovetender. Can be '
+                'traded, not sold.',
     'effigyofgrief': 'Each enemy has a 50% chance (25% if already crippled) to be crippled for 8 rounds, making its '
                      'cooldowns 1 round longer. Repeat uses stack and all end with the first. Does not take your turn.',
     'hellfire': 'Ends your turn. For 8 rounds, every enemy has a 40% chance each round to take 2 burn damage. '
                 'Repeat uses stack and all end with the first.',
     'totem': '20% chance that the winner of this battle gets a random item. The totem is used up. '
              'Does not take your turn.',
+}
+
+
+CATEGORIES: Final[dict] = {
+    'Lunar': tuple(key for key in items.ITEMS if key not in items.SPECIAL),
+    'Lunar Equipment': tuple(items.EQUIPMENT),
+    'Boss': items.SPECIAL,
+}
+FAMILY_LINES: Final[dict] = {
+    'Lemurian': (('lemurian', 'elder'), "The ground's temperature begins to rise.."),
+    'Beetle': (('beetle', 'guard', 'queen'), 'The ground begins to shift beneath you..'),
+    'Planula': (('child', 'parent', 'grandparent'), 'The earth shifts and changes..'),
+    'Wisp': (('lesser', 'greater', 'grovetender'), 'The air begins to burn..'),
 }
 
 
@@ -46,10 +68,15 @@ class LogbookView(Window):
         super().__init__(owner, channel_id, 'logbook')
         self.make_embed = make_embed
         self.tab = 'items'
+        self.group = {'items': 'Lunar', 'enemies': 'Lemurian'}
         self.show_list()
 
     def list_embed(self):
-        text = 'Pick an item or equipment to read about it.' if self.tab == 'items' else 'Pick an enemy to read about it.'
+        group = self.group[self.tab]
+        if self.tab == 'items':
+            text = f'**{group}**\nPick one to read about it.'
+        else:
+            text = f'**{group}**\n*{FAMILY_LINES[group][1]}*\n\nPick an enemy to read about it.'
         return self.make_embed(self.owner, 'Logbook', text)
 
     def add_button(self, label, callback, style, row, emoji=None):
@@ -62,17 +89,27 @@ class LogbookView(Window):
         for tab, label in (('items', 'Items'), ('enemies', 'Enemies')):
             style = discord.ButtonStyle.primary if tab == self.tab else discord.ButtonStyle.secondary
             self.add_button(label, self.make_tab(tab), style, 0)
+        for group in (CATEGORIES if self.tab == 'items' else FAMILY_LINES):
+            style = discord.ButtonStyle.success if group == self.group[self.tab] else discord.ButtonStyle.secondary
+            self.add_button(group, self.make_group(group), style, 1)
         if self.tab == 'items':
-            for index, key in enumerate(items.ALL):
-                name = items.ALL[key][0]
-                style = discord.ButtonStyle.success if key in items.EQUIPMENT else discord.ButtonStyle.secondary
-                self.add_button(name, self.make_item(key), style, 1 + index // 4,
-                                discord.PartialEmoji.from_str(items.icon(key)))
+            for index, key in enumerate(CATEGORIES[self.group['items']]):
+                self.add_button(items.ALL[key][0], self.make_item(key), discord.ButtonStyle.secondary,
+                                2 + index // 5, discord.PartialEmoji.from_str(items.icon(key)))
         else:
-            for index, (key, enemy) in enumerate(enemies.ENEMIES.items()):
-                self.add_button(enemy['name'], self.make_enemy(key), discord.ButtonStyle.secondary, 1 + index // 4,
+            for index, key in enumerate(FAMILY_LINES[self.group['enemies']][0]):
+                enemy = enemies.ENEMIES[key]
+                self.add_button(enemy['name'], self.make_enemy(key), discord.ButtonStyle.secondary, 2 + index // 5,
                                 discord.PartialEmoji.from_str(enemy['emoji']))
         self.add_button('Close logbook', self.close, discord.ButtonStyle.danger, 4)
+
+    def make_group(self, group):
+        async def callback(interaction):
+            self.group[self.tab] = group
+            self.show_list()
+            await interaction.response.edit_message(embed=self.list_embed(), view=self)
+
+        return callback
 
     def make_tab(self, tab):
         async def callback(interaction):
@@ -93,6 +130,8 @@ class LogbookView(Window):
             kind = 'Equipment (1 use per fight)' if key in items.EQUIPMENT else 'Passive item'
             if key == 'totem':
                 kind = 'Equipment (consumed on use)'
+            if key in items.SPECIAL:
+                kind = 'Boss item'
             await self.show_page(interaction, items.label(key),
                                  f'*{"Rare " if rare else ""}{kind}*\n\n{DESCRIPTIONS[key]}')
 
@@ -101,7 +140,11 @@ class LogbookView(Window):
     def make_enemy(self, key):
         async def callback(interaction):
             enemy = enemies.ENEMIES[key]
-            await self.show_page(interaction, f'{enemy["emoji"]} {enemy["name"]}', enemies.describe(key))
+            from lookaround import BOSS_CHANCE, BOSS_DROPS
+            text = enemies.describe(key)
+            if key in BOSS_DROPS:
+                text += f'\n\n**Drops:** {items.label(BOSS_DROPS[key])} ({BOSS_CHANCE:.0%} when defeated)'
+            await self.show_page(interaction, f'{enemy["emoji"]} {enemy["name"]}', text)
 
         return callback
 

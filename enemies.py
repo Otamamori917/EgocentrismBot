@@ -73,8 +73,7 @@ ENEMIES: Final[dict] = {
         'passive': 'Brat - is a brat. That is all.',
         'moves': {
             'teleport': {'teleport': True, 'prefer': 0.5,
-                         'text': 'teleports away and takes no damage that round. Picked half the time when Emit '
-                                 'is ready'},
+                         'text': 'teleports away and takes no damage that round.'},
             'emit': {'orb': True, 'turns': 3, 'chance': 0.20, 'damage': 3, 'recharge': 4,
                      'text': 'fires a slow orb. For the next 3 rounds it has a 20% chance to hit for 3 damage, '
                              'and is gone once it hits. Guarding can block it. Recharges for 4 rounds'},
@@ -103,8 +102,8 @@ ENEMIES: Final[dict] = {
             'toss': {'damage': 4, 'shots': 1, 'chance': 0.20, 'recharge': 1},
             'SUN': {'sun': True, 'below': 0.30, 'rounds': 8, 'chance': 0.10, 'damage': 4, 'stagger': 6,
                     'recharge': 16,
-                    'text': 'only below 30% health. You burn for 8 rounds (10% chance of 4 damage each round) and '
-                            'it is staggered for 6 rounds. Recharges for 16 rounds'},
+                    'text': 'only below 30% health. For 8 rounds you gain a burn stack each round, and each stack has a '
+                            '10% chance of 4 damage. It is staggered for 6 rounds. Recharges for 16 rounds'},
         },
     },
     'lesser': {

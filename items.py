@@ -17,9 +17,13 @@ ITEMS: Final[dict] = {
     'glass': ('Shaped Glass', 1587229567351914616, False),
     'pearl': ('Pearl', 1587650753579720704, True),
     'irradiant': ('Irradiant Pearl', 1587650828485926922, True),
+    'gland': ("Queen's Gland", 1587922728818577478, True),
+    'armor': ("Berserker's Armor", 1587927644664758436, True),
+    'planula': ('Planula', 1587922958482145351, True),
+    'disciple': ('Little Disciple', 1587922813266952202, True),
 }
 
-SPECIAL: Final[tuple] = ('pearl', 'irradiant')
+SPECIAL: Final[tuple] = ('pearl', 'irradiant', 'gland', 'armor', 'planula', 'disciple')
 
 EQUIPMENT: Final[dict] = {
     'effigyofgrief': ('Effigy of Grief', 1586970158646431847, False),
@@ -29,7 +33,7 @@ EQUIPMENT: Final[dict] = {
 
 ALIASES: Final[dict] = {
     'egocentrism': 'ego', 'effigy': 'effigyofgrief', 'bloom': 'corpsebloom',
-    'light': 'light_pauldron', 'stone': 'stone_pauldron', 'shaped': 'glass', 'shaped_glass': 'glass', 'brittle': 'crown',
+    'berserker': 'armor', 'queens_gland': 'gland', 'little_disciple': 'disciple', 'light': 'light_pauldron', 'stone': 'stone_pauldron', 'shaped': 'glass', 'shaped_glass': 'glass', 'brittle': 'crown',
 }
 
 ALL: Final[dict] = {**ITEMS, **EQUIPMENT}

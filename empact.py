@@ -12,11 +12,16 @@ ITEM_POWER: Final[dict] = {'glass': 1}
 
 TIERS: Final[dict] = {
     1: {'name': 'I', 'score': 0, 'reward': 1.0, 'penalty': 1.0},
-    2: {'name': 'II', 'score': 16, 'reward': 1.25, 'penalty': 1.25},
-    3: {'name': 'III', 'score': 36, 'reward': 1.5, 'penalty': 1.5},
-    4: {'name': 'IV', 'score': 64, 'reward': 2.0, 'penalty': 2.0},
-    5: {'name': 'IV+', 'score': 128, 'reward': 2.5, 'penalty': 2.5},
-    6: {'name': 'IV++', 'score': 256, 'reward': 3.0, 'penalty': 3.0},
+    2: {'name': 'II', 'score': 16, 'reward': 1.25, 'penalty': 1.5},
+    3: {'name': 'III', 'score': 36, 'reward': 1.5, 'penalty': 2},
+    4: {'name': 'IV', 'score': 64, 'reward': 2.0, 'penalty': 3},
+    5: {'name': 'IV+', 'score': 128, 'reward': 2.5, 'penalty': 5},
+    6: {'name': 'IV++', 'score': 256, 'reward': 3.0, 'penalty': 8},
+    7: {'name': 'IV+++', 'score': 512, 'reward': 3.5, 'penalty': 12},
+    8: {'name': 'IV++++', 'score': 1024, 'reward': 4.0, 'penalty': 18},
+    9: {'name': 'IV+++++', 'score': 2048, 'reward': 4.5, 'penalty': 27},
+    10: {'name': 'Dude', 'score': 4096, 'reward': 5.0, 'penalty': 41},
+    11: {'name': 'Stop', 'score': 8192, 'reward': 5.5, 'penalty': 62},
 }
 
 CAVE_DROP: Final[int] = 16
@@ -27,8 +32,13 @@ STAT_BONUS: Final[tuple] = (
     (16, {1: 0.05, 2: 0.00, 3: -0.05}),
     (36, {1: 0.10, 2: 0.05, 3: 0.00}),
     (64, {1: 0.20, 2: 0.15, 3: 0.10}),
-    (128, {1: 0.35, 2: 0.30, 3: 0.25}),
-    (256, {1: 0.55, 2: 0.50, 3: 0.45}),
+    (128, {1: 0.40, 2: 0.35, 3: 0.30}),
+    (256, {1: 0.70, 2: 0.65, 3: 0.60}),
+    (512, {1: 1.20, 2: 1.15, 3: 1.10}),
+    (1024, {1: 2.00, 2: 1.95, 3: 1.90}),
+    (2048, {1: 3.30, 2: 3.25, 3: 3.20}),
+    (4096, {1: 5.40, 2: 5.35, 3: 5.30}),
+    (8192, {1: 9.00, 2: 8.95, 3: 8.90}),
 )
 
 RANK_ODDS: Final[dict] = {
@@ -39,6 +49,7 @@ RANK_ODDS: Final[dict] = {
     5: {1: 15, 2: 35, 3: 50},
     6: {1: 10, 2: 30, 3: 60},
 }
+RANK_ODDS.update({number: RANK_ODDS[6] for number in TIERS if number > 6})
 
 MAX_ENEMIES: Final[int] = 6
 MAX_QUEENS: Final[int] = 1
@@ -49,6 +60,8 @@ BEETLE_SUMMONS: Final[dict] = {
     'guard': {1: 0.01, 2: 0.03, 3: 0.06, 4: 0.08, 5: 0.08, 6: 0.08},
     'queen': {1: 0.0025, 2: 0.0075, 3: 0.015, 4: 0.02, 5: 0.02, 6: 0.02},
 }
+for chances in BEETLE_SUMMONS.values():
+    chances.update({number: chances[6] for number in TIERS if number > 6})
 
 ENCOUNTERS: Final[dict] = {
     1: ((45, ('lemurian',)), (30, ('lemurian', 'lemurian')), (20, ('beetle',)),

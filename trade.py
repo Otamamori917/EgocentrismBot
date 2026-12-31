@@ -3,6 +3,7 @@ import discord
 import clearing
 import economy
 import items
+import safety
 from games import busy_players, ChallengeView
 
 TRADE_TIME: Final[int] = 180
@@ -187,18 +188,23 @@ def register_trade(bot, create_fancy_embed):
             await challenge.wait()
             if not challenge.accepted:
                 result = 'Trade declined.' if challenge.accepted is False else 'Trade request expired.'
-                await message.edit(embed=make_embed(ctx.author, 'Trade', result), view=None)
+                await safety.edit(message, embed=make_embed(ctx.author, 'Trade', result), view=None)
                 return
             view = TradeView(ctx.author, other, make_embed)
             view.message = message
-            await message.edit(embed=view.embed(), view=view)
+            await safety.edit(message, embed=view.embed(), view=view)
             await view.wait()
             if view.result == 'Trade complete!':
                 view.note = view.result
                 final = view.embed()
             else:
                 final = make_embed(ctx.author, 'Trade', view.result or 'Trade timed out.')
-            await message.edit(embed=final, view=None)
+            await safety.edit(message, embed=final, view=None)
+        except discord.NotFound:
+            print('A trade message was deleted, ending that trade')
+        except (discord.HTTPException, *safety.FLAKY):
+            await safety.give_up(ctx, message)
+            raise
         finally:
             clearing.release(message)
             busy_players.difference_update((ctx.author.id, other.id))

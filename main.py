@@ -13,13 +13,12 @@ import discord
 import random
 import economy
 from admin import register_admin
+from clearing import register_clearing
 from games import register_games
 from replies import register_windows, reply
 from logbook import register_logbook
 from trade import register_trade
 from lookaround import register_lookaround, LOOK_LIMIT, LOOK_WINDOW
-from clearing import register_clearing
-
 
 load_dotenv()
 TOKEN: Final[str] = os.getenv('DISCORD_TOKEN')
@@ -39,7 +38,7 @@ ASSIMILATE_COOLDOWN: Final[float] = 60.0
 SLUR_MAX_AGE: Final[timedelta] = timedelta(days=1)
 
 conversion_delay: float = 2.0
-copy_attachments: bool = False
+copy_attachments: bool = True
 queue: asyncio.Queue = asyncio.Queue()
 queued_ids: set = set()
 converted_ids: dict = {}
@@ -297,11 +296,12 @@ async def show_help(ctx):
     content = ("**$help** - Shows this list\n"
                "**$duel @user** - Orbit Duel\n"
                "**$quickdraw @user** - Quick Draw\n"
-               f"**$assimilate** - Reply to a message to assimilate it ({assimilate_status})\n\n"
-               f"**$lookaround** - Look around and find stuff to DO!! ({look_status})\n\n"
-               "**$inventory** - Your lunar coins, equipment and items\n\n"
-               "**$logbook** - Stats of items and enemies you may find\n\n"
-               "**$trade @user** - Trade items, equipment and coins\n\n\n"
+               f"**$assimilate** - Reply to a message to assimilate it ({assimilate_status})\n"
+               f"**$lookaround** - Look around ({look_status})\n"
+               "**$inventory** - Your lunar coins, equipment and items\n"
+               "**$logbook** - What each item does\n"
+               "**$odds** - All look around odds\n"
+               "**$trade @user** - Trade items, equipment and coins\n\n"
                "**Admin only**\n"
                f"**$delay <seconds>** - Time before a message is converted (now {conversion_delay:g}s)\n"
                #"**$attachments** - Toggles copying attachments and links "
@@ -309,6 +309,8 @@ async def show_help(ctx):
                "**$shutdown** - Turns the bot off\n\n"
                "**Owner only**\n"
                "**$give @user <coins or item> <amount>**\n"
+               "**$peek @user** - See someone's inventory\n"
+               "**$playas <monster or ego> @user** - Fight as a monster\n"
                "**$take @user <coins or item> <amount>**\n"
                "**$restock @user** - Refill look around uses\n"
                "**$wipe @user** - Erase a player's coins, items and timers\n"

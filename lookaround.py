@@ -4,36 +4,52 @@ import os
 import random
 from typing import Final
 import discord
+import battle
 import clearing
 import combat
 import economy
 import empact
 import items
+import safety
 from enemies import ENEMIES
-from games import busy_players, bomb_text, fire_select
+from battle import Enemy, Fight
+from games import busy_players, fire_select
 from logbook import describe
 from replies import Window, open_window, reply
 
 log_steps: Final[logging.Logger] = logging.getLogger('discord.lookaround')
 RESULTS: Final[tuple] = ('nothing', 'coins', 'enemy', 'pod', 'portal', 'elder', 'lemurians', 'lemurian', 'beetle', 'guard', 'queen',
-                         'child', 'parent', 'grandparent',
-                         'lesser', 'greater', 'grovetender',
-                         'shrine', 'cave', 'guarded', 'pool')
+                              'child', 'parent', 'grandparent',
+                              'lesser', 'greater', 'grovetender',
+                              'shrine', 'cave', 'guarded', 'pool')
 LOOK_LIMIT: Final[int] = 4
 LOOK_PAUSE: Final[float] = 1.5
 STAGGER_PAUSE: Final[float] = 3
+AUTO_ROUNDS: Final[int] = 60
 LOOK_WINDOW: Final[int] = 60 * 60
 PROMPT_TIME: Final[int] = 60
 SHOP_TIME: Final[int] = 120
 POD_COST: Final[int] = 1
 SHOP_COST: Final[int] = 2
 RARE_COST: Final[int] = 4
+BOSS_DROPS: Final[dict] = {'queen': 'gland', 'elder': 'armor', 'grandparent': 'planula', 'grovetender': 'disciple'}
+BOSS_CHANCE: Final[float] = 0.02
+TOTEM_BOSS_CHANCE: Final[float] = 0.15
 SELL_PRICE: Final[int] = 1
 RARE_SELL_PRICE: Final[int] = 3
 SHOP_SLOTS: Final[int] = 5
 REROLL_COST: Final[int] = 4
 BASE_ODDS: Final[tuple] = (('nothing', 35), ('coins', 25), ('enemy', 20), ('interact', 15), ('portal', 5))
-INTERACT_ODDS: Final[tuple] = (('pod', 70), ('shrine', 15), ('cave', 10), ('guarded', 4.5), ('pool', 0.5))
+INTERACT_ODDS: Final[tuple] = (('pod', 65.5), ('shrine', 15), ('cave', 10), ('guarded', 4.5), ('pool', 5))
+SEER_COST: Final[int] = 8
+SEER_ODDS: Final[tuple] = (('pod', 30), ('shrine', 30), ('cave', 18), ('guarded', 14), ('pool', 8))
+SEER_NAMES: Final[dict] = {
+    'pod': f'{economy.POD} Lunar Pod',
+    'shrine': f'{economy.SHRINE} Lunar Shrine',
+    'cave': 'Cave',
+    'guarded': f'{economy.POD} Guarded Pods',
+    'pool': f'{economy.POOL} Cleansing Pool',
+}
 SHRINE_COST: Final[int] = 2
 SHRINE_REWARDS: Final[int] = 2
 SHRINE_CHANCE: Final[float] = 0.7
@@ -44,6 +60,7 @@ POOL_ODDS: Final[dict] = {
     'rare': (('nothing', 50), ('pearl', 45), ('irradiant', 5)),
 }
 CAVE_ROOMS: Final[dict] = {1: (3, 5), 2: (5, 8), 3: (7, 11), 4: (9, 14), 5: (11, 17), 6: (14, 20)}
+CAVE_ROOMS.update({number: CAVE_ROOMS[6] for number in empact.TIERS if number > 6})
 CAVE_ODDS: Final[tuple] = (('nothing', 40), ('coins', 35), ('fight', 15), ('pod', 10))
 FAMILIES: Final[dict] = {
     'Lemurian': ('lemurian', 'elder'),
@@ -155,14 +172,13 @@ def prize_of(fight, tier):
     return empact.scale(sum(enemy.stats['win'] for enemy in fight.enemies), empact.TIERS[tier]['reward'])
 
 
-def rest(player):
-    player.bombs = combat.START_BOMBS
-    player.cooldowns = {}
-    player.cripple = player.cripple_stacks = 0
-    player.burn = player.burn_stacks = 0
-    player.round = 1
-    player.last_use = None
-    player.totem_active = False
+def roll_seers():
+    first = pick(SEER_ODDS)
+    return first, pick(tuple(entry for entry in SEER_ODDS if entry[0] != first))
+
+
+def seer_name(kind):
+    return SEER_NAMES[kind].split('> ')[-1]
 
 
 def buy_price(key):
@@ -191,460 +207,6 @@ class SellView(discord.ui.View):
 
         select.callback = callback
         self.add_item(select)
-
-
-WISPS: Final[tuple] = ('lesser', 'greater')
-MINION: Final[dict] = {'name': 'Flying Beetle', 'emoji': economy.BEETLE, 'rank': 1, 'hp': 1, 'win': 0, 'loss': 0,
-                       'moves': {}}
-
-
-class Enemy(combat.Unit):
-    def __init__(self, kind, name, tier=1, power=None):
-        self.kind = kind
-        self.tier = tier
-        self.power = empact.TIERS[tier]['score'] if power is None else power
-        self.stats = MINION if kind == 'minion' else ENEMIES[kind]
-        self.scale = 1 if kind == 'minion' else empact.stat_scale(self.stats['rank'], self.power)
-        super().__init__(name, round(self.stats['hp'] * self.scale, 1))
-        self.bonus = 0.0
-        self.staggered = False
-        self.shelled = False
-        self.locked = False
-        self.stunned = 0
-        self.rage = 0.0
-        self.rapid = 0
-        self.rapid_bonus = 0.0
-        self.life = 0
-        self.boost = 0.0
-        self.boost_time = 0
-        self.charge = 0.0
-        self.fight = None
-        for move, spec in self.stats['moves'].items():
-            if 'wait' in spec:
-                self.cooldowns[move] = spec['wait']
-
-    def pick_move(self, banned=()):
-        ready = [move for move in self.stats['moves'] if not self.cooldowns.get(move) and move not in banned]
-        moves = self.stats['moves']
-        for move in list(ready):
-            if 'sun' in moves[move]:
-                if self.hp < self.base * moves[move]['below']:
-                    return move
-                ready.remove(move)
-            elif 'warp' in moves[move] and self.locked:
-                ready.remove(move)
-        for move in list(ready):
-            if 'prefer' in moves[move] and len(ready) > 1:
-                if random.random() < moves[move]['prefer']:
-                    return move
-                ready.remove(move)
-        if not ready:
-            return None
-        weights = [3 if {'damage', 'balls', 'orb', 'well'} & moves[move].keys() else 1 for move in ready]
-        return random.choices(ready, weights=weights)[0]
-
-    def take(self, damage):
-        return super().take(0 if self.immune else damage)
-
-    def mother(self):
-        if not self.fight or self.kind not in WISPS:
-            return None
-        return next((enemy.stats for enemy in self.fight.alive() if enemy.kind == 'grovetender'), None)
-
-    def flight(self):
-        flight = self.stats.get('flight', 0)
-        if self.boost_time:
-            flight = max(flight, self.boost)
-        mother = self.mother()
-        if mother:
-            flight += mother['mother_flight']
-        return round(flight, 4)
-
-    def power_up(self):
-        mother = self.mother()
-        return 1 + self.charge + (mother['mother_damage'] if mother else 0)
-
-
-class Fight:
-    def __init__(self, enemies, player):
-        self.enemies = enemies
-        self.player = player
-        self.acid = 0
-        self.orbs = []
-        self.wells = []
-        self.sun = None
-        self.slows = {}
-        self.swarms = []
-        self.dazed = False
-        for enemy in enemies:
-            enemy.fight = self
-
-    @property
-    def slow(self):
-        return sum(entry['stacks'] for entry in self.slows.values())
-
-    @property
-    def slow_bonus(self):
-        return sum(entry['bonus'] for entry in self.slows.values())
-
-    def add_slow(self, source, bonus, lasts):
-        entry = self.slows.setdefault(source, {'stacks': 0, 'bonus': 0.0, 'time': lasts})
-        entry['stacks'] += 1
-        entry['bonus'] += bonus
-
-    def alive(self):
-        return [enemy for enemy in self.enemies if enemy.hp > 0]
-
-    def standing(self):
-        return [enemy for enemy in self.alive() if enemy.kind != 'minion']
-
-    def count(self, *kinds):
-        return sum(enemy.kind in kinds for enemy in self.alive())
-
-    def add_enemy(self, kind):
-        number = sum(enemy.kind == kind for enemy in self.enemies) + 1
-        name = ENEMIES[kind]['name']
-        if kind != 'queen' or number > 1:
-            name += f' {number}'
-        enemy = Enemy(kind, name, self.enemies[0].tier, self.enemies[0].power)
-        enemy.fight = self
-        self.enemies.append(enemy)
-
-    def room_for(self, kind, waiting):
-        if self.count(*ENEMIES) + len(waiting) >= empact.MAX_ENEMIES:
-            return False
-        if kind == 'queen':
-            return self.count('queen') + waiting.count('queen') < empact.MAX_QUEENS
-        return True
-
-    def beetle_call(self, enemy, spec, waiting, log):
-        number, found = random.random(), None
-        for kind in ('queen', 'guard', 'beetle'):
-            chance = spec['chance'] if kind == 'beetle' else empact.BEETLE_SUMMONS[kind][enemy.tier]
-            if number < chance:
-                found = kind
-                break
-            number -= chance
-        if found == 'beetle' and self.count('beetle') + waiting.count('beetle') >= spec['max_beetles']:
-            found = None
-        if found and self.room_for(found, waiting):
-            waiting.append(found)
-            log.add(enemy, f'called for help, a {ENEMIES[found]["name"]} answered')
-        else:
-            log.add(enemy, 'called for help, nothing came')
-
-    def queen_call(self, enemy, spec, waiting, log):
-        came = []
-        for kind, most in spec['summon'].items():
-            for _ in range(random.randint(0, most)):
-                if self.room_for(kind, waiting):
-                    waiting.append(kind)
-                    came.append(ENEMIES[kind]['name'])
-        summary = ', '.join(f'{came.count(name)}x {name}' for name in dict.fromkeys(came)) or 'nothing'
-        called = 'called her brood' if enemy.kind == 'queen' else 'called souls'
-        log.add(enemy, f'{called}: {summary}')
-
-    def choose_moves(self, fighting):
-        moves = {}
-        for enemy in sorted(fighting, key=lambda other: other.kind == 'queen'):
-            if enemy.staggered or enemy.stunned or enemy.kind == 'minion':
-                continue
-            banned = ('hardened shell',) if 'defend' in moves.values() else ()
-            moves[enemy] = enemy.pick_move(banned)
-        return moves
-
-    def tick_orbs(self, log):
-        player, damage = self.player, 0
-        for orb in list(self.orbs):
-            if random.random() < orb['chance'] + self.slow_bonus:
-                damage += orb['damage']
-                log.add(player, f'hit by a slow orb for {combat.percent(orb["damage"], player.base)} damage')
-                self.orbs.remove(orb)
-                continue
-            orb['left'] -= 1
-            if not orb['left']:
-                self.orbs.remove(orb)
-        return damage
-
-    def tick_slows(self):
-        for source, entry in list(self.slows.items()):
-            entry['time'] -= 1
-            if not entry['time']:
-                del self.slows[source]
-
-    def tick_swarms(self, log):
-        player, damage, hits = self.player, 0, 0
-        for swarm in self.swarms:
-            if random.random() < swarm['chance'] + self.slow_bonus:
-                damage += swarm['damage']
-                hits += 1
-        self.swarms = []
-        if hits:
-            noun = 'wisp' if hits == 1 else 'wisps'
-            log.add(player, f'{hits} minor {noun} hit again for {combat.percent(damage, player.base)} damage')
-        return damage
-
-    def tick_wells(self, log):
-        for well in list(self.wells):
-            well['left'] -= 1
-            if random.random() < well['chance']:
-                self.add_slow('gravity', well['bonus'], well['lasts'])
-                log.add(self.player, 'slowed by gravity')
-                well['left'] = 0
-            if not well['left']:
-                self.wells.remove(well)
-
-    def tick_sun(self, log):
-        player, sun = self.player, self.sun
-        if not sun or player.hp <= 0:
-            return
-        if random.random() < sun['chance']:
-            log.add(player, f'burned by the SUN, lost {player.take(sun["damage"])}')
-        sun['left'] -= 1
-        if not sun['left']:
-            self.sun = None
-
-    def report(self, log):
-        player = self.player
-        blocks = []
-        for enemy in self.enemies:
-            if enemy.hp <= 0 and enemy not in log.lines:
-                continue
-            tags = combat.status_tags(enemy) + (f' | raging +{enemy.rage:.0%}' if enemy.rage else '')
-            tags += f' | flight {enemy.flight():.0%}' if enemy.flight() else ''
-            tags += f' | charged +{enemy.charge:.0%}' if enemy.charge else ''
-            header = f'{enemy.stats["emoji"]} **{enemy.name}** (❤️ {enemy.health_percent()}{tags}):'
-            blocks.append(log.block(enemy, header))
-        tags = combat.status_tags(player) + (f' | slow x{self.slow}' if self.slow else '')
-        tags += (' | burning x1' if self.sun else '') + (f' | acid x{self.acid}' if self.acid else '')
-        header = f'**You** ({player.health_text()} | {bomb_text(player.bombs)}{tags}):'
-        blocks.append(log.block(player, header))
-        return '\n\n'.join(blocks)
-
-    def play_round(self, action, amount, target, use_equipment=False):
-        log = combat.BattleLog()
-        player = self.player
-        self.dazed = False
-        moves = self.choose_moves(self.alive())
-        for enemy, move in moves.items():
-            spec = enemy.stats['moves'].get(move, {})
-            enemy.phased = 'teleport' in spec or 'warp' in spec
-        if use_equipment or action == 'hellfire':
-            player.activate(self.alive(), log)
-
-        dealt, heal = 0, 0
-        if action == 'fire':
-            dealt, heal = player.shoot(amount, log, target.name, target.base, target.flight())
-        elif action == 'orbit':
-            player.orbit(log)
-        elif action == 'wait':
-            log.add(player, 'waited')
-        elif action == 'stagger':
-            log.add(player, 'staggered')
-
-        incoming, balls = 0, 0
-        stopped, negated = 0, False
-        waiting, launched = [], 0
-        orbs, wells, sun = [], [], None
-        fighting = self.alive()
-        boosts, slows, swarms = [], [], []
-        receiver = target
-        if dealt:
-            receiver = next((enemy for enemy, move in moves.items()
-                             if move == 'defend' and enemy is not target), target)
-        if receiver is not target:
-            log.add(receiver, f'defends {target.name}')
-
-        for enemy in fighting:
-            taken = dealt if enemy is receiver else 0
-            if enemy.kind == 'minion':
-                enemy.hp = max(0, enemy.hp - taken)
-                enemy.life -= 1
-                if enemy.hp and enemy.life <= 0:
-                    enemy.hp = 0
-                    log.add(enemy, 'flew off')
-                enemy.end_round(None, 0, log)
-                continue
-
-            move = moves.get(enemy)
-            if enemy.staggered or enemy.stunned:
-                enemy.staggered = False
-                enemy.stunned = max(0, enemy.stunned - 1)
-                log.add(enemy, 'staggered')
-            elif move is None:
-                log.add(enemy, 'recharging')
-            spec = enemy.stats['moves'].get(move, {})
-
-            if taken and 'armor' in enemy.stats:
-                absorbed = min(taken, enemy.stats['armor'] * enemy.scale)
-                taken -= absorbed
-                log.add(enemy, f'armor absorbed {combat.percent(absorbed, enemy.base)}')
-            if taken and 'passive' in enemy.stats and enemy.kind == 'elder':
-                hits = round(dealt / player.damage)
-                enemy.rage += empact.RAGE_PER_HIT * enemy.scale * hits
-                log.add(enemy, f'rages, +{enemy.rage:.0%} hit chance and damage')
-
-            if 'shots' in spec:
-                chance = (spec['chance'] + enemy.bonus) * (1 + enemy.rage) + self.slow_bonus
-                if enemy.rapid:
-                    chance += enemy.rapid_bonus
-                    enemy.rapid -= 1
-                if enemy.locked:
-                    chance, enemy.locked = 1, False
-                hits = sum(random.random() < chance for _ in range(spec['shots']))
-                damage = hits * spec['damage'] * (1 + enemy.rage) * enemy.power_up()
-                enemy.charge = 0.0
-                incoming += damage
-                enemy.bonus = 0.0
-                outcome = f'for {combat.percent(damage, player.base)} damage' if hits else 'and missed'
-                log.add(enemy, f'used {move} {outcome}')
-                if hits and action == 'guard' and 'brute' in enemy.stats:
-                    if random.random() < enemy.stats['brute'] * enemy.scale:
-                        self.dazed = True
-                        log.add(enemy, 'used brute force, you are staggered')
-            elif move == 'approach':
-                enemy.bonus += spec['bonus'] * enemy.scale
-                log.add(enemy, f'approached, next attack +{enemy.bonus:.0%}')
-            elif move == 'rapid approach':
-                enemy.rapid, enemy.rapid_bonus = spec['attacks'], spec['rapid'] * enemy.scale
-                log.add(enemy, f'closed in, next {enemy.rapid} attacks +{enemy.rapid_bonus:.0%}')
-            elif 'block' in spec:
-                block = (spec['cover'] if enemy is receiver and receiver is not target else spec['block']) * enemy.scale
-                blocked = min(taken, block)
-                if taken > block:
-                    enemy.staggered = True
-                taken -= blocked
-                if enemy is receiver:
-                    stopped = blocked
-                log.add(enemy, f'guarded and blocked {combat.percent(blocked, enemy.base)}' if blocked else 'guarded')
-            elif 'balls' in spec:
-                chance = spec['chance'] + self.slow_bonus
-                hits = sum(random.random() < chance for _ in range(random.randint(*spec['balls'])))
-                balls += hits
-                log.add(enemy, f'vomited acid, {hits} on target' if hits else 'vomited acid and missed')
-            elif 'shell' in spec:
-                enemy.shelled = enemy.immune = True
-                if enemy is receiver:
-                    stopped = dealt
-                taken = 0
-                log.add(enemy, 'used hardened shell')
-            elif 'minion' in spec:
-                if random.random() < spec['chance'] + self.slow_bonus:
-                    launched += 1
-                    log.add(enemy, 'sent a flying beetle, you are crippled')
-                else:
-                    log.add(enemy, 'sent a flying beetle and missed')
-            elif 'chains' in spec:
-                chance = spec['chance'] + enemy.bonus + self.slow_bonus
-                hits = sum(random.random() < chance for _ in range(spec['chains']))
-                damage = hits * spec['damage'] * enemy.power_up()
-                enemy.charge = 0.0
-                incoming += damage
-                slows += [(spec['slow'] * enemy.scale, spec['lasts'])] * hits
-                outcome = (f'{hits} hit for {combat.percent(damage, player.base)} damage' if hits
-                           else 'all missed')
-                log.add(enemy, f'sent scorched chains, {outcome}')
-            elif 'swarm' in spec:
-                chance = spec['chance'] + enemy.bonus + self.slow_bonus
-                hits = sum(random.random() < chance for _ in range(spec['swarm']))
-                each = spec['damage'] * enemy.power_up()
-                enemy.charge = 0.0
-                incoming += hits * each
-                swarms += [{'chance': spec['linger'], 'damage': each}] * hits
-                outcome = (f'{hits} hit for {combat.percent(hits * each, player.base)} damage' if hits
-                           else 'all missed')
-                log.add(enemy, f'sent a disciple swarm, {outcome}')
-            elif 'boost' in spec:
-                boosts.append((enemy, spec))
-            elif 'charge' in spec:
-                enemy.charge += spec['charge']
-                log.add(enemy, f'charged up, next attack +{enemy.charge:.0%} damage')
-                for mother in fighting:
-                    if mother.kind == 'grovetender':
-                        mother.charge += spec['charge']
-            elif 'teleport' in spec or 'warp' in spec:
-                enemy.locked = enemy.locked or 'warp' in spec
-                safe = ', took no damage' if taken else ''
-                log.add(enemy, f'{"warped behind you" if "warp" in spec else "teleported"}{safe}')
-                if enemy is receiver:
-                    negated = True
-                taken = 0
-            elif 'orb' in spec:
-                orbs.append({'left': spec['turns'], 'chance': spec['chance'], 'damage': spec['damage']})
-                log.add(enemy, 'emitted a slow orb')
-            elif 'well' in spec:
-                wells.append({'left': spec['turns'], 'chance': spec['chance'], 'lasts': spec['lasts'],
-                              'bonus': spec['bonus'] * enemy.scale})
-                log.add(enemy, 'threw a gravity ball')
-            elif 'sun' in spec:
-                sun = {'left': spec['rounds'], 'chance': spec['chance'], 'damage': spec['damage']}
-                enemy.stunned = spec['stagger']
-                log.add(enemy, 'unleashed the SUN, you are burning')
-            elif 'summon' in spec:
-                self.queen_call(enemy, spec, waiting, log)
-            elif move == 'call':
-                self.beetle_call(enemy, spec, waiting, log)
-
-            recharge = spec.get('recharge', 0)
-            if 'passive' in enemy.stats and enemy.kind == 'queen' and move != 'call':
-                recharge = max(0, recharge - self.count('beetle', 'guard'))
-            enemy.hp = max(0, enemy.hp - taken)
-            enemy.end_round(move, recharge, log)
-            enemy.immune = False
-            if enemy.shelled:
-                enemy.shelled = False
-                enemy.staggered = True
-
-        if action == 'fire':
-            heal = player.mend(stopped, log, negated)
-
-        for enemy in self.enemies:
-            enemy.boost_time = max(0, enemy.boost_time - 1)
-            enemy.phased = False
-        for enemy, spec in boosts:
-            enemy.boost, enemy.boost_time = spec['boost'], spec['lasts']
-            log.add(enemy, f'used lesser, flight {enemy.flight():.0%} for {spec["lasts"]} rounds')
-            for mother in self.alive():
-                if mother.kind == 'grovetender':
-                    mother.boost = max(enemy.flight(), mother.boost if mother.boost_time else 0)
-                    mother.boost_time = spec['lasts']
-
-        for kind in waiting:
-            self.add_enemy(kind)
-
-        incoming += self.tick_orbs(log) + self.tick_swarms(log)
-        if action == 'guard':
-            incoming = player.block(incoming, log)
-            if balls:
-                balls = player.block_balls(balls, log)
-        player.settle(incoming, heal, log)
-        self.acid += balls
-        if self.acid and player.hp > 0:
-            self.acid -= 1
-            log.add(player, f'melted by acid, lost {player.take(1)}')
-        self.tick_sun(log)
-        self.tick_slows()
-        self.tick_wells(log)
-        for bonus, lasts in slows:
-            self.add_slow('chains', bonus, lasts)
-        if slows:
-            log.add(player, f'slowed by {len(slows)} chain{"s" if len(slows) > 1 else ""}')
-        self.swarms += swarms
-        self.orbs += orbs
-        self.wells += wells
-        self.sun = sun or self.sun
-        player.finish_round(action, log)
-
-        for _ in range(launched):
-            number = sum(enemy.kind == 'minion' for enemy in self.enemies) + 1
-            minion = Enemy('minion', f'Flying Beetle {number}')
-            minion.life = ENEMIES['queen']['moves']['minion']['life']
-            self.enemies.append(minion)
-        minions = [enemy for enemy in self.alive() if enemy.kind == 'minion']
-        if minions or any(enemy.kind == 'minion' for enemy in self.enemies):
-            player.cripple = max((enemy.life for enemy in minions), default=0)
-            player.cripple_stacks = len(minions)
-        return log
 
 
 def spawn_enemies(kind=None, tier=1, power=None, group=None):
@@ -701,6 +263,7 @@ class FightView(OwnerView):
         self.use_equipment = use_equipment
         player = fight.player
         alive = fight.alive()
+        morph = isinstance(player, Enemy)
         if len(alive) > 1:
             select = discord.ui.Select(options=[
                 discord.SelectOption(label=f'Target: {enemy.name} ({enemy.health_percent()})', value=str(index),
@@ -713,12 +276,19 @@ class FightView(OwnerView):
 
             select.callback = pick
             self.add_item(select)
-        if player.can('fire'):
-            self.add_fire(player.throw_limit())
-        if player.can('orbit'):
-            self.add_choice('Orbit', 'orbit', discord.ButtonStyle.primary)
-        if player.can('guard'):
-            self.add_choice('Guard', 'guard', discord.ButtonStyle.secondary)
+        if morph:
+            for move in player.usable():
+                self.add_choice(move if move.isupper() else move.title(), move, discord.ButtonStyle.primary)
+        else:
+            if player.can('fire'):
+                self.add_fire(player.throw_limit())
+            if player.can('orbit'):
+                self.add_choice('Orbit', 'orbit', discord.ButtonStyle.primary)
+            if player.can('guard'):
+                self.add_choice('Guard', 'guard', discord.ButtonStyle.secondary)
+        if player.can_summon():
+            self.add_choice("Queen's Gland", 'summon', discord.ButtonStyle.success,
+                            discord.PartialEmoji.from_str(items.icon('gland')))
         if player.equipment_ready() and not use_equipment:
             self.add_equipment()
         self.add_choice('Wait', 'wait', discord.ButtonStyle.secondary)
@@ -775,10 +345,14 @@ def stat_lines(user_id):
     player = combat.Player('You', counts, economy.get_equipment(user_id))
     limit = player.max_bombs // 2 if player.count('transcendence') else player.max_bombs
     power = empact.score(user_id)
-    lines = [f'**Empact:** {power} (Tier {empact.TIERS[empact.tier(power)]["name"]})',
-             f'**Health:** {player.max_hp:g}']
+    kind = economy.get_morph(user_id)
+    morph = battle.Morph(kind, 'You', counts, economy.get_equipment(user_id)) if kind in ENEMIES else None
+    lines = [f'**Empact:** {power} (Tier {empact.TIERS[empact.tier(power)]["name"]})']
+    if morph:
+        lines.append(f'**Playing as:** {morph.stats["emoji"]} {ENEMIES[kind]["name"]}')
+    lines.append(f'**Health:** {(morph or player).max_hp:g}')
     if player.shield_max:
-        lines.append(f'**Forcefield:** {player.shield_max:g} ({player.resist:.0%} resist when full)')
+        lines.append(f'**Forcefield:** {(morph or player).shield_max:g} ({player.resist:.0%} resist when full)')
     lines += [f'**Damage per hit:** {player.damage:g}',
               f'**Hit chance:** {player.hit_chance:.0%}',
               f'**Bomb storage:** {player.max_bombs} (throw up to {limit})',
@@ -800,6 +374,22 @@ def stat_lines(user_id):
         lines.append(f'**Equipment uses per fight:** {player.uses}')
     if player.rerolls:
         lines.append(f'**Purity rerolls:** {player.rerolls}')
+    if counts.get('armor'):
+        rage = player.stacked('armor', combat.ARMOR_RAGE, combat.ARMOR_RAGE)
+        lines.append(f'**Rage per hit taken:** +{rage:.0%} damage and hit chance')
+    share = player.stacked('planula', combat.PLANULA_HEAL, combat.PLANULA_STEP)
+    if share:
+        lines.append(f'**Planula:** {player.chance(combat.PLANULA_CHANCE):.0%} chance to heal {share:.1%} of damage taken')
+    if counts.get('disciple'):
+        low, high = combat.DISCIPLE_WISPS[0], combat.DISCIPLE_WISPS[1] + counts['disciple'] - 1
+        lines.append(f'**Minor wisps on Wait:** {low}-{high}')
+    if counts.get('gland'):
+        lines.append(f"**Queen's Gland uses per fight:** {counts['gland']}")
+    if morph:
+        bomb_lines = ('**Damage per hit', '**Hit chance', '**Bomb', '**Can guard', '**Extra hit', '**Keep bomb')
+        lines = [line for line in lines if not line.startswith(bomb_lines)]
+        lines.append(f'**Damage:** x{player.damage:g}')
+        lines.append(f'**Hit chance bonus:** {player.hit_chance - combat.HIT_CHANCE:+.0%}')
     crowns = counts.get('crown', 0)
     if crowns:
         earn = economy.CROWN_EARN + economy.CROWN_EARN_STEP * (crowns - 1)
@@ -857,9 +447,30 @@ class ShopView(OwnerView):
         self.reroll_cost = REROLL_COST
         self.note = 'Welcome to the Bazaar Between Time.'
         self.pending = None
+        self.tab = 'shop'
+        self.seers = roll_seers()
+        self.chosen = None
         self.build()
 
+    def seer_locked(self):
+        return self.chosen is not None or (not self.session.test and economy.get_seer(self.owner.id) is not None)
+
+    def seer_embed(self):
+        lines = []
+        for index, kind in enumerate(self.seers):
+            if kind == self.chosen:
+                lines.append(f'{index + 1}. **{SEER_NAMES[kind]}** chosen')
+            elif self.seer_locked():
+                lines.append(f'{index + 1}. ~~{SEER_NAMES[kind]}~~')
+            else:
+                lines.append(f'{index + 1}. {SEER_NAMES[kind]} - {SEER_COST} {economy.COIN}')
+        return self.make_embed(self.owner, 'Bazaar Between Time',
+                               f'{self.note}\n\n' + '\n'.join(lines)
+                               + f'\n\nYou have {self.session.coins()} {economy.COIN}')
+
     def embed(self):
+        if self.tab == 'seers':
+            return self.seer_embed()
         lines = [f'{index + 1}. ~~{items.label(key)}~~ sold' if self.sold[index]
                  else f'{index + 1}. {items.label(key)} - {buy_price(key)} {economy.COIN}'
                  for index, key in enumerate(self.stock)]
@@ -869,6 +480,14 @@ class ShopView(OwnerView):
 
     def build(self):
         self.clear_items()
+        if self.pending is not None and self.tab == 'seers':
+            buy = discord.ui.Button(label='Buy', style=discord.ButtonStyle.success)
+            buy.callback = self.confirm_seer
+            self.add_item(buy)
+            cancel = discord.ui.Button(label='Cancel', style=discord.ButtonStyle.secondary)
+            cancel.callback = self.cancel
+            self.add_item(cancel)
+            return
         if self.pending is not None:
             replacing = self.session.would_replace(self.stock[self.pending])
             buy = discord.ui.Button(label='Replace' if replacing else 'Buy',
@@ -879,21 +498,82 @@ class ShopView(OwnerView):
             cancel.callback = self.cancel
             self.add_item(cancel)
             return
+        for tab, label, emoji in (('shop', 'Lunar Shop', economy.COIN), ('seers', 'Seers', economy.SEER)):
+            style = discord.ButtonStyle.primary if tab == self.tab else discord.ButtonStyle.secondary
+            button = discord.ui.Button(label=label, style=style, row=0,
+                                       emoji=discord.PartialEmoji.from_str(emoji))
+            button.callback = self.make_tab(tab)
+            self.add_item(button)
+        if self.tab == 'seers':
+            for index, kind in enumerate(self.seers):
+                button = discord.ui.Button(label=seer_name(kind), style=discord.ButtonStyle.success,
+                                           disabled=self.seer_locked(), row=1)
+                button.callback = self.make_seer(index)
+                self.add_item(button)
+            leave = discord.ui.Button(label='Leave', style=discord.ButtonStyle.secondary, row=2)
+            leave.callback = self.leave
+            self.add_item(leave)
+            return
         for index in range(SHOP_SLOTS):
             button = discord.ui.Button(label=f'Buy {index + 1}', style=discord.ButtonStyle.success,
-                                       disabled=self.sold[index], row=0)
+                                       disabled=self.sold[index], row=1)
             button.callback = self.make_buy(index)
             self.add_item(button)
         reroll = discord.ui.Button(label=f'Reroll ({self.reroll_cost} coins)', style=discord.ButtonStyle.primary,
-                                   disabled=all(self.sold), row=1)
+                                   disabled=all(self.sold), row=2)
         reroll.callback = self.reroll
         self.add_item(reroll)
-        sell = discord.ui.Button(label='Sell', style=discord.ButtonStyle.danger, row=1)
+        sell = discord.ui.Button(label='Sell', style=discord.ButtonStyle.danger, row=2)
         sell.callback = self.sell
         self.add_item(sell)
-        leave = discord.ui.Button(label='Leave', style=discord.ButtonStyle.secondary, row=1)
+        leave = discord.ui.Button(label='Leave', style=discord.ButtonStyle.secondary, row=2)
         leave.callback = self.leave
         self.add_item(leave)
+
+    def make_tab(self, tab):
+        async def callback(interaction):
+            if tab != self.tab:
+                self.tab = tab
+                if tab == 'shop':
+                    self.note = 'Welcome to the Bazaar Between Time.'
+                elif self.chosen is None and self.seer_locked():
+                    held = seer_name(economy.get_seer(self.owner.id))
+                    self.note = f'You still have a vision of the {held} to use.'
+                else:
+                    self.note = 'The seers show two paths. Choose where your next look around leads.'
+            await self.refresh(interaction)
+
+        return callback
+
+    def make_seer(self, index):
+        async def callback(interaction):
+            if not self.seer_locked():
+                if not self.session.test and self.session.coins() < SEER_COST:
+                    self.note = 'You cannot afford that.'
+                else:
+                    self.pending = index
+                    self.note = (f'Guarantee your next look around leads to the {seer_name(self.seers[index])} '
+                                 f'for {SEER_COST} {economy.COIN}?')
+            await self.refresh(interaction)
+
+        return callback
+
+    async def confirm_seer(self, interaction):
+        if self.pending is not None:
+            index, self.pending = self.pending, None
+            kind = self.seers[index]
+            if self.seer_locked():
+                self.note = 'You already have a vision to use.'
+            elif not self.session.spend(SEER_COST):
+                self.note = 'You cannot afford that.'
+            else:
+                self.chosen = kind
+                if self.session.test:
+                    self.note = f'Test run: your next look around would lead to the {seer_name(kind)}.'
+                else:
+                    economy.set_seer(self.owner.id, kind)
+                    self.note = f'Your next look around will lead to the {seer_name(kind)}.'
+        await self.refresh(interaction)
 
     async def refresh(self, interaction):
         self.build()
@@ -938,7 +618,7 @@ class ShopView(OwnerView):
 
     async def cancel(self, interaction):
         self.pending = None
-        self.note = 'You left it on the shelf.'
+        self.note = 'You step away from the seer.' if self.tab == 'seers' else 'You left it on the shelf.'
         await self.refresh(interaction)
 
     async def reroll(self, interaction):
@@ -1088,7 +768,7 @@ def register_lookaround(bot, create_fancy_embed):
 
     async def update(message, step, **kwargs):
         log_steps.info('%s: %s - sending', message.id, step)
-        edited = await message.edit(**kwargs)
+        edited = await safety.edit(message, **kwargs)
         shown = edited.embeds[0].description if edited and edited.embeds else None
         log_steps.info('%s: %s - Discord now shows %r', message.id, step, str(shown)[:60])
 
@@ -1143,10 +823,14 @@ def register_lookaround(bot, create_fancy_embed):
         player = fight.player
         log, intro = combat.BattleLog(), 'Pick your move.\n\n'
         target = fight.enemies[0]
-        while player.hp > 0 and fight.standing():
+        automatic = 0
+        while fight.holding() and fight.standing():
             if target.hp <= 0:
                 target = fight.alive()[0]
-            if player.staggered() or fight.dazed:
+            if player.hp <= 0 or player.staggered() or player.dazed:
+                automatic += 1
+                if automatic > AUTO_ROUNDS:
+                    return False, f'{fight.report(log)}\n\nThe fight dragged on too long.'
                 await update(message, 'Fight round', embed=make_embed(ctx.author, 'Fight', intro + fight.report(log)),
                              view=None)
                 await asyncio.sleep(STAGGER_PAUSE)
@@ -1164,27 +848,38 @@ def register_lookaround(bot, create_fancy_embed):
                 log = fight.play_round(view.choice, view.amount, target, view.use_equipment)
             if player.totem_active and not session.test and economy.get_equipment(session.user_id) == 'totem':
                 economy.set_equipment(session.user_id, None)
-        return player.hp > 0, fight.report(log)
+        return bool(fight.holding()), fight.report(log)
 
     def pay_penalty(session, fight, tier):
         loss = penalty_of(fight, tier)
         return economy.lose_coins(session.user_id, loss) if loss and not session.test else 0
 
-    async def totem_reward(ctx, message, session, player, title, text):
+    async def boss_drops(ctx, message, session, fight, title, text):
+        for enemy in fight.enemies:
+            key = BOSS_DROPS.get(enemy.kind)
+            if key and enemy.hp <= 0 and random.random() < BOSS_CHANCE:
+                intro = f'{text}\n\nThe {ENEMIES[enemy.kind]["name"]} dropped a boss item:\n'
+                text = f'{text}\n{await offer_item(ctx, message, session, title, intro, key)}'
+        return text
+
+    async def totem_reward(ctx, message, session, player, fight, title, text):
         if not (player.totem_active and combat.roll(player.chance(combat.TOTEM_CHANCE), player.rerolls)):
             return text
         key = items.random_lunar(passive_only=True)
+        bosses = [BOSS_DROPS[enemy.kind] for enemy in fight.enemies if enemy.kind in BOSS_DROPS]
+        if bosses and random.random() < TOTEM_BOSS_CHANCE:
+            key = random.choice(bosses)
         outcome = await offer_item(ctx, message, session, title, f'{text}\n\nThe totem rewards you:\n', key)
         return f'{text}\n{outcome}'
 
     def load_fighter(user_id):
         power = empact.score(user_id)
-        player = combat.Player('You', economy.get_items(user_id), economy.get_equipment(user_id))
+        player = battle.load_unit(user_id, 'You')
         return player, power, empact.tier(power)
 
     async def combat_encounter(ctx, message, session, kind):
         player, power, tier = load_fighter(session.user_id)
-        fight = Fight(spawn_enemies(kind, tier, power), player)
+        fight = Fight(spawn_enemies(kind, tier, power), player, power)
         choice = await ask(ctx, message, 'Enemy!', f'{found_text(fight)} appeared. Fight or run?',
                            (('Fight', 'fight', discord.ButtonStyle.danger),
                             ('Run', 'run', discord.ButtonStyle.secondary)))
@@ -1198,7 +893,8 @@ def register_lookaround(bot, create_fancy_embed):
             return
         prize = session.add(prize_of(fight, tier))
         result = f'{report}\n\nYou {"would win" if session.test else "won"} {prize} {economy.COIN}'
-        result = await totem_reward(ctx, message, session, player, 'Victory', result)
+        result = await boss_drops(ctx, message, session, fight, 'Victory', result)
+        result = await totem_reward(ctx, message, session, player, fight, 'Victory', result)
         await finish(ctx, message, 'Victory', result)
 
     async def open_pod(ctx, message, session, title):
@@ -1210,7 +906,7 @@ def register_lookaround(bot, create_fancy_embed):
     async def guarded_pods(ctx, message, session):
         player, power, tier = load_fighter(session.user_id)
         pods = random.randint(*GUARDED_PODS)
-        fight = Fight(spawn_enemies(None, tier, power, empact.defenders(tier)), player)
+        fight = Fight(spawn_enemies(None, tier, power, empact.defenders(tier)), player, power)
         choice = await ask(ctx, message, 'Guarded Pods',
                            f'You found {pods} lunar pods, guarded by {found_text(fight)}. Fight for them?',
                            (('Fight', 'fight', discord.ButtonStyle.danger),
@@ -1225,7 +921,8 @@ def register_lookaround(bot, create_fancy_embed):
             return
         prize = session.add(prize_of(fight, tier))
         note = f'{report}\n\nYou {"would win" if session.test else "won"} {prize} {economy.COIN}'
-        note = await totem_reward(ctx, message, session, player, 'Guarded Pods', note)
+        note = await boss_drops(ctx, message, session, fight, 'Guarded Pods', note)
+        note = await totem_reward(ctx, message, session, player, fight, 'Guarded Pods', note)
         number = 1
         while number <= pods:
             choice = await ask(ctx, message, 'Guarded Pods',
@@ -1282,14 +979,14 @@ def register_lookaround(bot, create_fancy_embed):
         family_name = random.choice(list(FAMILIES))
         rooms = random.randint(*CAVE_ROOMS[tier])
         choice = await ask(ctx, message, 'Cave',
-                           f'You found a cave, {rooms} rooms deep. {CAVE_LINES[family_name]}\n\n'
+                           f'You found a cave, {rooms} rooms deep.\n\n'
                            'Coins you find are only yours if you make it out. Enter?',
                            (('Enter', 'enter', discord.ButtonStyle.primary),
                             ('Walk away', 'leave', discord.ButtonStyle.secondary)))
         if choice != 'enter':
             await finish(ctx, message, 'Cave', 'You walked past the cave.')
             return
-        pot, note = 0, 'You step inside.'
+        pot, note = 0, f'You step inside. {CAVE_LINES[family_name]}'
         for number in range(1, rooms + 1):
             uses = f'  |  equipment uses: {player.uses}' if player.equipment else ''
             choice = await ask(ctx, message, f'Cave - Room {number} of {rooms}',
@@ -1319,9 +1016,9 @@ def register_lookaround(bot, create_fancy_embed):
                 else:
                     note = await open_pod(ctx, message, session, 'Cave - Lunar Pod')
             else:
-                rest(player)
+                player.rest()
                 group = empact.encounter(tier, FAMILIES[family_name])
-                fight = Fight(spawn_enemies(None, tier, empact.cave_power(power), group), player)
+                fight = Fight(spawn_enemies(None, tier, empact.cave_power(power), group), player, power)
                 await update(message, 'Cave fight', view=None, embed=make_embed(
                     ctx.author, 'Cave', f'{found_text(fight)} blocks the way!'))
                 await asyncio.sleep(STAGGER_PAUSE)
@@ -1334,7 +1031,11 @@ def register_lookaround(bot, create_fancy_embed):
                 prize = prize_of(fight, tier)
                 pot += prize
                 note = f'You won the fight. {prize} {economy.COIN} added to the loot.'
-                note = await totem_reward(ctx, message, session, player, 'Cave', note)
+                note = await boss_drops(ctx, message, session, fight, 'Cave', note)
+                note = await totem_reward(ctx, message, session, player, fight, 'Cave', note)
+                if player.hp <= 0:
+                    note += "\nYour allies won, but you're too hurt to go deeper."
+                    break
         total = session.add(pot)
         verb = 'would leave' if session.test else 'leave'
         await finish(ctx, message, 'Cave', f'{note}\n\nYou {verb} the cave with {total} {economy.COIN}')
@@ -1366,6 +1067,8 @@ def register_lookaround(bot, create_fancy_embed):
             clearing.hold(message)
             await asyncio.sleep(LOOK_PAUSE)
             result = forced.lower() if forced else None
+            if result is None and not test:
+                result = economy.take_seer(ctx.author.id)
             if result is None:
                 for _ in range(1 + session.rerolls):
                     result = pick(BASE_ODDS)
@@ -1397,8 +1100,14 @@ def register_lookaround(bot, create_fancy_embed):
                 await blue_portal(ctx, message, session)
             else:
                 await combat_encounter(ctx, message, session, result)
+        except asyncio.CancelledError:
+            log_steps.info('look around by %s was ended', ctx.author)
+            raise
+        except discord.NotFound:
+            log_steps.info('look around by %s: the message is gone', ctx.author)
         except BaseException:
             log_steps.exception('look around by %s stopped', ctx.author)
+            await safety.give_up(ctx, message)
             raise
         finally:
             clearing.release(message)
@@ -1409,3 +1118,7 @@ def register_lookaround(bot, create_fancy_embed):
     async def inventory(ctx):
         view = InventoryView(ctx.author, make_embed, ctx.channel.id)
         await open_window(ctx, view.embed(), view)
+        if ctx.channel.id in clearing.communal_channels():
+            await asyncio.sleep(clearing.COMMUNAL_WINDOW_TIME)
+            if not view.is_finished():
+                await view.shut()

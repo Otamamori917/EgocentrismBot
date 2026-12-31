@@ -2,16 +2,22 @@ import asyncio
 import random
 from typing import Final, Optional, Union
 import discord
+import battle
 import clearing
 import combat
 import economy
+import empact
 import items
+import safety
+from battle import Enemy, bomb_text
 from logbook import describe
 from replies import attach, close_windows, reply
 
 CHALLENGE_TIME: Final[int] = 60
 TURN_TIME: Final[int] = 60
 EGO_REACTION: Final[tuple] = (0.6, 1.4)
+AUTO_PAUSE: Final[float] = 3
+AUTO_ROUNDS: Final[int] = 60
 
 DUEL_RULES: Final[str] = (
     f'**Orbit Duel**\n'
@@ -39,7 +45,7 @@ busy_players: set = set()
 
 
 def load_player(member):
-    return combat.Player(f'**{member.display_name}**', economy.get_items(member.id), economy.get_equipment(member.id))
+    return battle.load_unit(member.id, f'**{member.display_name}**')
 
 
 class TotemView(discord.ui.View):
@@ -67,12 +73,17 @@ class TotemView(discord.ui.View):
         self.stop()
 
 
-def duel_report(fighters, log, bombs=True):
+def duel_report(fighters, log, fight, bombs=True):
     blocks = []
     for fighter in fighters:
         player = fighter.player
-        ammo = f' | {bomb_text(player.bombs)}' if bombs else ''
-        blocks.append(log.block(player, f'{player.name} ({player.health_text()}{ammo}{combat.status_tags(player)}):'))
+        for ally in player.side.units:
+            if ally is not player and (ally.hp > 0 or ally in log.lines):
+                blocks.append(fight.enemy_block(ally, log))
+        name, ammo = player.name, f' | {bomb_text(player.bombs)}' if bombs else ''
+        if isinstance(player, Enemy):
+            name, ammo = f'{player.stats["emoji"]} {name}', ''
+        blocks.append(fight.block_of(player, log, f'{name} ({player.health_text()}{ammo}{fight.tags(player)}):'))
     return '\n\n'.join(blocks)
 
 
@@ -80,12 +91,6 @@ class Fighter:
     def __init__(self, member, player):
         self.member = member
         self.player = player
-
-
-def bomb_text(bombs):
-    if not bombs:
-        return 'no bombs'
-    return '💣' * bombs if bombs <= 10 else f'💣 x{bombs}'
 
 
 def fire_select(bombs):
@@ -172,9 +177,78 @@ class RoundView(discord.ui.View):
         self.fighters = {fighter.member.id: fighter for fighter in fighters}
         self.choices = {}
         self.pending = set()
+        self.targets = {}
         for fighter in fighters:
-            if fighter.player.staggered():
-                self.choices[fighter.member.id] = ('stagger', 0, False)
+            player = fighter.player
+            if player.hp <= 0 or player.staggered() or player.dazed:
+                self.choices[fighter.member.id] = ('stagger', 0, False, None)
+        players = [fighter.player for fighter in fighters]
+        morphs = [player for player in players if isinstance(player, Enemy)]
+        if len(morphs) == len(players):
+            for button in (self.fire, self.orbit, self.guard):
+                self.remove_item(button)
+        if morphs:
+            self.add_button('Moves', discord.ButtonStyle.primary, self.moves)
+        if any(player.count('gland') for player in players):
+            self.add_button("Queen's Gland", discord.ButtonStyle.success, self.gland)
+        if any(player.side and len(player.side.alive()) > 1 for player in players):
+            self.add_button('Target', discord.ButtonStyle.secondary, self.aim)
+
+    def add_button(self, label, style, callback):
+        button = discord.ui.Button(label=label, style=style)
+        button.callback = callback
+        self.add_item(button)
+
+    async def moves(self, interaction):
+        player = self.fighters[interaction.user.id].player
+        if not isinstance(player, Enemy):
+            await interaction.response.send_message('Use Fire, Orbit or Guard.', ephemeral=True)
+            return
+        ready = player.usable()
+        if not ready:
+            await interaction.response.send_message('Nothing is ready, press Wait.', ephemeral=True)
+            return
+        select = discord.ui.Select(placeholder='Use which move?', options=[
+            discord.SelectOption(label=move if move.isupper() else move.title(), value=move) for move in ready])
+
+        async def callback(chosen):
+            self.choose(chosen.user.id, select.values[0])
+            await chosen.response.defer()
+            await chosen.delete_original_response()
+            if not self.is_finished():
+                await self.show_locked()
+
+        select.callback = callback
+        view = discord.ui.View(timeout=TURN_TIME)
+        view.add_item(select)
+        await interaction.response.send_message(view=view, ephemeral=True)
+
+    async def gland(self, interaction):
+        player = self.fighters[interaction.user.id].player
+        if not player.can_summon():
+            await interaction.response.send_message("You can't summon right now.", ephemeral=True)
+            return
+        await self.lock(interaction, 'summon')
+
+    async def aim(self, interaction):
+        player = self.fighters[interaction.user.id].player
+        foes = player.side.other.alive()
+        if len(foes) < 2:
+            await interaction.response.send_message('There is only one target.', ephemeral=True)
+            return
+        select = discord.ui.Select(placeholder='Attack who?', options=[
+            discord.SelectOption(label=f'{foe.name.strip("*")} ({foe.health_percent()})', value=str(index))
+            for index, foe in enumerate(foes)])
+
+        async def callback(chosen):
+            self.targets[chosen.user.id] = foes[int(select.values[0])]
+            await chosen.response.defer()
+            await chosen.delete_original_response()
+
+        select.callback = callback
+        view = discord.ui.View(timeout=TURN_TIME)
+        view.add_item(select)
+        await interaction.response.send_message(view=view, ephemeral=True)
 
     async def interaction_check(self, interaction):
         if interaction.data.get('custom_id') == HELP_ID:
@@ -190,7 +264,7 @@ class RoundView(discord.ui.View):
     def choose(self, user_id, action, amount=0):
         if self.is_finished() or user_id in self.choices:
             return 'Too late, that choice is locked.'
-        self.choices[user_id] = (action, amount, user_id in self.pending)
+        self.choices[user_id] = (action, amount, user_id in self.pending, self.targets.get(user_id))
         if len(self.choices) == len(self.fighters):
             self.stop()
         return 'Locked in.'
@@ -213,6 +287,9 @@ class RoundView(discord.ui.View):
 
     async def pick(self, interaction, action):
         player = self.fighters[interaction.user.id].player
+        if isinstance(player, Enemy):
+            await interaction.response.send_message("You're playing a monster, use Moves.", ephemeral=True)
+            return
         if not player.can(action):
             await interaction.response.send_message("You can't do that right now.", ephemeral=True)
             return
@@ -221,6 +298,9 @@ class RoundView(discord.ui.View):
     @discord.ui.button(label='Fire', style=discord.ButtonStyle.danger)
     async def fire(self, interaction, button):
         fighter = self.fighters[interaction.user.id]
+        if isinstance(fighter.player, Enemy):
+            await interaction.response.send_message("You're playing a monster, use Moves.", ephemeral=True)
+            return
         if not fighter.player.can('fire'):
             await interaction.response.send_message("You can't fire right now.", ephemeral=True)
             return
@@ -334,9 +414,12 @@ def register_games(bot, create_fancy_embed):
             if view.accepted:
                 return message
             result = 'Challenge declined.' if view.accepted is False else 'Challenge expired.'
-            await message.edit(embed=game_embed(ctx.author, game_name, result), view=None)
+            await safety.edit(message, embed=game_embed(ctx.author, game_name, result), view=None)
         except discord.HTTPException as error:
             print(f'Challenge failed: {error}')
+        except asyncio.CancelledError:
+            busy_players.difference_update((ctx.author.id, opponent.id))
+            raise
         busy_players.difference_update((ctx.author.id, opponent.id))
         return None
 
@@ -378,16 +461,30 @@ def register_games(bot, create_fancy_embed):
         round_number = 1
         winner_member, rewards = None, []
         log, intro = combat.BattleLog(), 'Choose in secret. Both moves are revealed together.\n\n'
+        sides = []
+        for fighter, enemy in (fighters, fighters[::-1]):
+            power = empact.score(enemy.member.id)
+            sides.append(battle.ally_side(fighter.player, empact.cave_power(power), empact.tier(power)))
+        fight = battle.Battle(*sides)
+        automatic = 0
         while True:
             view = RoundView(fighters)
+            out = all(fighter.member.id in view.choices for fighter in fighters if fighter.member.id != bot.user.id)
             for fighter, enemy in (fighters, fighters[::-1]):
-                if fighter.member.id == bot.user.id:
-                    view.choices[fighter.member.id] = ego_choice(fighter.player, enemy.player)
-            view.embed = game_embed(ctx.author, f'Orbit Duel - Round {round_number}', intro + duel_report(fighters, log))
+                if fighter.member.id == bot.user.id and fighter.member.id not in view.choices:
+                    view.choices[fighter.member.id] = (*ego_choice(fighter.player, enemy.player), None)
+            view.embed = game_embed(ctx.author, f'Orbit Duel - Round {round_number}',
+                                    intro + duel_report(fighters, log, fight))
             view.message = message
-            await message.edit(embed=view.embed, view=view)
+            await safety.edit(message, embed=view.embed, view=view)
             if len(view.choices) == len(fighters):
                 view.stop()
+                if out:
+                    automatic += 1
+                    await asyncio.sleep(AUTO_PAUSE)
+                    if automatic > AUTO_ROUNDS:
+                        result = "The duel dragged on too long. It's a draw!"
+                        break
             await view.wait()
             if len(view.choices) < len(fighters):
                 ready = [f for f in fighters if f.member.id in view.choices]
@@ -400,27 +497,27 @@ def register_games(bot, create_fancy_embed):
                     result = 'Duel cancelled.'
                 break
             players = [f.player for f in fighters]
-            log = combat.resolve_duel(players, {f.player: view.choices[f.member.id] for f in fighters})
+            log = combat.resolve_duel(players, {f.player: view.choices[f.member.id] for f in fighters}, fight)
             intro = ''
             consume_totems(fighters)
-            alive = [f for f in fighters if f.player.hp > 0]
+            alive = [f for f in fighters if f.player.side.standing()]
             if len(alive) < len(fighters):
                 winner = f'{alive[0].player.name} wins!' if alive else "It's a draw!"
-                result = f'{duel_report(fighters, log, bombs=False)}\n\n{winner}'
+                result = f'{duel_report(fighters, log, fight, bombs=False)}\n\n{winner}'
                 if alive:
                     loser = next(f for f in fighters if f is not alive[0])
                     result += payout('duel', alive[0].member, loser.member)
                     winner_member, rewards = alive[0].member, totem_rewards(fighters, alive[0])
                 break
             round_number += 1
-        await message.edit(embed=game_embed(ctx.author, 'Orbit Duel', result), view=None)
+        await safety.edit(message, embed=game_embed(ctx.author, 'Orbit Duel', result), view=None)
         for key in rewards:
             await offer_reward(ctx, winner_member, key)
 
     async def play_quickdraw(ctx, message, opponent):
         solo = opponent.id == bot.user.id
         view = QuickDrawView((ctx.author,) if solo else (ctx.author, opponent))
-        await message.edit(embed=game_embed(ctx.author, 'Quick Draw',
+        await safety.edit(message, embed=game_embed(ctx.author, 'Quick Draw',
                                             'Click when you see 💣. Click early and you lose.'), view=view)
         try:
             try:
@@ -430,7 +527,7 @@ def register_games(bot, create_fancy_embed):
                 view.draw.label = 'DRAW!'
                 view.draw.emoji = '💣'
                 view.draw.style = discord.ButtonStyle.success
-                await message.edit(embed=game_embed(ctx.author, 'Quick Draw', '💣 **NOW!** 💣'), view=view)
+                await safety.edit(message, embed=game_embed(ctx.author, 'Quick Draw', '💣 **NOW!** 💣'), view=view)
                 try:
                     wait_time = random.uniform(*EGO_REACTION) if solo else 15
                     await asyncio.wait_for(view.done.wait(), timeout=wait_time)
@@ -449,7 +546,7 @@ def register_games(bot, create_fancy_embed):
             result = f'**{view.clicker.display_name}** was fastest and wins!'
             loser = opponent if view.clicker.id == ctx.author.id else ctx.author
             result += payout('quickdraw', view.clicker, loser)
-        await message.edit(embed=game_embed(ctx.author, 'Quick Draw', result), view=None)
+        await safety.edit(message, embed=game_embed(ctx.author, 'Quick Draw', result), view=None)
 
     @bot.command()
     async def duel(ctx, opponent: Optional[Union[discord.Member, discord.User]] = None):
@@ -462,6 +559,11 @@ def register_games(bot, create_fancy_embed):
         try:
             await play_duel(ctx, message, (Fighter(ctx.author, load_player(ctx.author)),
                                            Fighter(opponent, load_player(opponent))))
+        except discord.NotFound:
+            print('A game message was deleted, ending that game')
+        except (discord.HTTPException, *safety.FLAKY):
+            await safety.give_up(ctx, message)
+            raise
         finally:
             clearing.release(message)
             busy_players.difference_update((ctx.author.id, opponent.id))
@@ -476,6 +578,11 @@ def register_games(bot, create_fancy_embed):
         clearing.hold(message)
         try:
             await play_quickdraw(ctx, message, opponent)
+        except discord.NotFound:
+            print('A game message was deleted, ending that game')
+        except (discord.HTTPException, *safety.FLAKY):
+            await safety.give_up(ctx, message)
+            raise
         finally:
             clearing.release(message)
             busy_players.difference_update((ctx.author.id, opponent.id))
