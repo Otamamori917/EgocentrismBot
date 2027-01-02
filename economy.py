@@ -32,6 +32,10 @@ GRANDPARENT: Final[str] = '<:grand:1587368504011661453>'
 LESSER: Final[str] = '<:lesser:1587577192680788060>'
 GREATER: Final[str] = '<:greater:1587577396855574609>'
 GROVETENDER: Final[str] = '<:grovetender:1587577480628408412>'
+CHIMERA_BALL: Final[str] = '<:chimera_ball:1588314018521550999>'
+CHIMERA_GOLEM: Final[str] = '<:chimera_golem:1588314097504616650>'
+CHIMERA_WISP: Final[str] = '<:chimera_wisp:1588314223115636917>'
+CHARGED_BALL: Final[str] = '<:charged_ball:1588356607874441366>'
 
 db = sqlite3.connect(DB_FILE)
 with db:
@@ -173,7 +177,8 @@ def set_equipment(user_id, key):
 
 
 def get_items(user_id):
-    return dict(db.execute('SELECT item, amount FROM items WHERE user_id = ? ORDER BY item', (user_id,)).fetchall())
+    rows = db.execute('SELECT item, amount FROM items WHERE user_id = ? ORDER BY item', (user_id,)).fetchall()
+    return {key: amount for key, amount in rows if key in items.ITEMS}
 
 
 def at_limit(user_id, key):
@@ -258,7 +263,21 @@ def reset_timer(user_id, name):
         db.execute('DELETE FROM timers WHERE user_id = ? AND name = ?', (user_id, name))
 
 
+db.execute('CREATE TABLE IF NOT EXISTS records (user_id INTEGER PRIMARY KEY, bonus INTEGER NOT NULL, '
+           'streak INTEGER NOT NULL)')
+
+
+def get_record(user_id):
+    row = db.execute('SELECT bonus, streak FROM records WHERE user_id = ?', (user_id,)).fetchone()
+    return row or (0, 0)
+
+
+def set_record(user_id, bonus, streak):
+    with db:
+        db.execute('INSERT OR REPLACE INTO records VALUES (?, ?, ?)', (user_id, bonus, streak))
+
+
 def wipe(user_id):
     with db:
-        for table in ('users', 'items', 'timers', 'seers', 'morphs'):
+        for table in ('users', 'items', 'timers', 'seers', 'morphs', 'records'):
             db.execute(f'DELETE FROM {table} WHERE user_id = ?', (user_id,))

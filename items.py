@@ -6,7 +6,6 @@ RARE_WEIGHT: Final[int] = 1
 
 ITEMS: Final[dict] = {
     'purity': ('Purity', 1586969328463515769, True),
-    'convergence': ('Convergence', 1586969585972674560, False),
     'ego': ('Egocentrism', 1586839321476989039, True),
     'tithe': ('Tithe of Glass', 1586969733452931205, False),
     'transcendence': ('Transcendence', 1586969395090169926, False),

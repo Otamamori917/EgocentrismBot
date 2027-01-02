@@ -24,7 +24,7 @@ DUEL_RULES: Final[str] = (
     f'Each player starts with {combat.BASE_HP} HP and {combat.START_BOMBS} bomb. Both pick a move in secret each turn.\n\n'
     f'**Fire** - Throw any number of your bombs. Each has a {combat.HIT_CHANCE:.0%} chance to hit for 1 damage.\n'
     f'**Orbit** - Gain {combat.ORBIT_GAIN} bombs, up to {combat.MAX_BOMBS}.\n'
-    f'**Guard** - Block incoming damage. Each bomb blocks up to 1 damage and is used up. You need a bomb to guard.\n'
+    f'**Guard** - Block incoming damage. Each bomb blocks up to 1 damage and is used up. You need a bomb to guard. With Tithe of Glass, Guard raises your forcefield instead and costs no bombs.\n'
     f'**Equipment** - Use your lunar equipment.\n'
     f'**Wait** - Do nothing.\n'
     f'**Staggered** - If you can do nothing at all, your turn is skipped.\n\n'
@@ -45,7 +45,7 @@ busy_players: set = set()
 
 
 def load_player(member):
-    return battle.load_unit(member.id, f'**{member.display_name}**')
+    return battle.load_unit(member.id, f'**{member.display_name}**', member.display_name)
 
 
 class TotemView(discord.ui.View):
@@ -75,8 +75,10 @@ class TotemView(discord.ui.View):
 
 def duel_report(fighters, log, fight, bombs=True):
     blocks = []
-    for fighter in fighters:
+    for index, fighter in enumerate(fighters):
         player = fighter.player
+        if index:
+            blocks.append(battle.DIVIDER)
         for ally in player.side.units:
             if ally is not player and (ally.hp > 0 or ally in log.lines):
                 blocks.append(fight.enemy_block(ally, log))
@@ -119,6 +121,13 @@ def ego_choice(ego, enemy):
         return action, 0, False
     amount = ego.bombs if can_finish else random.randint((ego.bombs + 1) // 2, ego.bombs)
     return action, amount, False
+
+
+def times_select(move, charges):
+    name = move if move.isupper() else move.title()
+    return discord.ui.Select(placeholder=f'{name} how many times?', options=[
+        discord.SelectOption(label=f'{name} x{n}', value=str(n))
+        for n in (range(1, charges + 1) if charges <= 25 else [*range(1, 25), charges])])
 
 
 class ChallengeView(discord.ui.View):
@@ -208,11 +217,20 @@ class RoundView(discord.ui.View):
         if not ready:
             await interaction.response.send_message('Nothing is ready, press Wait.', ephemeral=True)
             return
-        select = discord.ui.Select(placeholder='Use which move?', options=[
-            discord.SelectOption(label=move if move.isupper() else move.title(), value=move) for move in ready])
+        options = []
+        for move in ready:
+            name = move if move.isupper() else move.title()
+            charged = player.count('convergence') and move == player.secondary_action() and not player.barrage
+            most = player.charges() if charged else 1
+            room = 26 - len(ready)
+            for times in (range(1, most + 1) if most <= room else [*range(1, room), most]):
+                label = f'{name} x{times}' if charged else name
+                options.append(discord.SelectOption(label=label, value=f'{times}:{move}'))
+        select = discord.ui.Select(placeholder='Use which move?', options=options)
 
         async def callback(chosen):
-            self.choose(chosen.user.id, select.values[0])
+            times, move = select.values[0].split(':', 1)
+            self.choose(chosen.user.id, move, int(times))
             await chosen.response.defer()
             await chosen.delete_original_response()
             if not self.is_finished():
@@ -308,7 +326,24 @@ class RoundView(discord.ui.View):
 
     @discord.ui.button(label='Orbit', style=discord.ButtonStyle.primary)
     async def orbit(self, interaction, button):
-        await self.pick(interaction, 'orbit')
+        player = self.fighters[interaction.user.id].player
+        if (isinstance(player, Enemy) or not player.count('convergence') or player.charges() < 2
+                or not player.can('orbit')):
+            await self.pick(interaction, 'orbit')
+            return
+        select = times_select('orbit', player.charges())
+
+        async def callback(chosen):
+            self.choose(chosen.user.id, 'orbit', int(select.values[0]))
+            await chosen.response.defer()
+            await chosen.delete_original_response()
+            if not self.is_finished():
+                await self.show_locked()
+
+        select.callback = callback
+        view = discord.ui.View(timeout=TURN_TIME)
+        view.add_item(select)
+        await interaction.response.send_message(view=view, ephemeral=True)
 
     @discord.ui.button(label='Guard', style=discord.ButtonStyle.secondary)
     async def guard(self, interaction, button):
@@ -329,6 +364,10 @@ class RoundView(discord.ui.View):
 
     @discord.ui.button(label='Wait', style=discord.ButtonStyle.secondary)
     async def wait_turn(self, interaction, button):
+        player = self.fighters[interaction.user.id].player
+        if isinstance(player, Enemy) and player.committed():
+            await interaction.response.send_message("You're mid-attack, use Moves.", ephemeral=True)
+            return
         await self.lock(interaction, 'wait')
 
     @discord.ui.button(label='How to play', style=discord.ButtonStyle.secondary, custom_id=HELP_ID)
@@ -501,7 +540,7 @@ def register_games(bot, create_fancy_embed):
             intro = ''
             consume_totems(fighters)
             alive = [f for f in fighters if f.player.side.standing()]
-            if len(alive) < len(fighters):
+            if fight.over():
                 winner = f'{alive[0].player.name} wins!' if alive else "It's a draw!"
                 result = f'{duel_report(fighters, log, fight, bombs=False)}\n\n{winner}'
                 if alive:

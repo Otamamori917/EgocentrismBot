@@ -12,18 +12,19 @@ CLEAR_INTERVAL: Final[int] = 2 * 60
 FRESH_TIME: Final[int] = 60
 NOTICE_TIME: Final[int] = 10
 COMMUNAL_WINDOW_TIME: Final[int] = 30
-GAME_COMMANDS: Final[tuple] = ('lookaround', 'duel', 'quickdraw', 'trade', 'logbook')
+GAME_COMMANDS: Final[tuple] = ('lookaround', 'duel', 'quickdraw', 'trade')
 
 INTRO: Final[str] = (
-    f'Play minigames, look around for loot and trade here. This channel is cleared every {CLEAR_INTERVAL // 60} '
+    f'## Play minigames, look around for loot and trade here. This channel is cleared every {CLEAR_INTERVAL // 60} '
     'minutes; games still being played are left alone.\n\n'
-    f'**`$lookaround`** - Find {economy.COIN}, items, enemies and more\n'
-    '**`$duel @user`** - Orbit Duel (ping me to play alone)\n'
-    '**`$quickdraw @user`** - Quick Draw (ping me to play alone)\n'
+    f'**`$lookaround`** - Find {economy.COIN}, items, enemies and more! \n'
+    '**`$duel @user`** - Orbit Duel (ping me to play pve)\n'
+    '**`$quickdraw @user`** - Quick Draw (ping me to play pve)\n'
     '**`$inventory`** - Your lunar coins, equipment, items and stats\n'
     '**`$logbook`** - What each item and enemy does\n'
+    '**`$odds`** - Look around odds\n'
     '**`$trade @user`** - Trade items, equipment and coins\n'
-    "**`$odds`** - to see all possible chances of `$lookaround`\n"
+
 )
 
 held: collections.Counter = collections.Counter()

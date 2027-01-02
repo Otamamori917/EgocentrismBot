@@ -7,6 +7,7 @@ import economy
 import empact
 import items
 import lookaround
+from replies import Window, open_window
 from enemies import ENEMIES
 from games import busy_players
 from lookaround import InventoryView
@@ -66,6 +67,12 @@ def encounter_odds(tier):
     table = empact.ENCOUNTERS[min(tier, max(empact.ENCOUNTERS))]
     odds = {}
     for rank, chance in ranks.items():
+        if not chance:
+            continue
+        if tier >= empact.PURE_TIER and rank == 3:
+            for group, share in empact.pure_groups(tuple(ENEMIES)).items():
+                odds[group] = chance / sum(ranks.values()) * share
+            continue
         groups = [(weight, group) for weight, group in table if empact.rank_of(group) == rank]
         if not groups:
             groups = [(1, (kind,)) for kind, stats in ENEMIES.items() if stats['rank'] == rank]
@@ -83,14 +90,14 @@ def odds_pages():
              for key in items.ALL if key not in items.SPECIAL]
     names = {key: items.label(key) for key, _ in lunar}
     rooms = '\n'.join(f'Tier {empact.TIERS[tier]["name"]}: {low}-{high}'
-                      for tier, (low, high) in lookaround.CAVE_ROOMS.items() if tier <= 6)
+                      for tier in empact.TIERS for low, high in (lookaround.cave_rooms(tier),))
     return {
         'Look around': (f'**Result**\n{table_text(lookaround.BASE_ODDS)}\n\n'
                         f'**Interactable**\n{table_text(lookaround.INTERACT_ODDS, seer_names)}\n\n'
                         f'**Seer pedestals**\n{table_text(lookaround.SEER_ODDS, seer_names)}\n\n'
                         'Purity rerolls a "nothing" result.'),
         'Interactables': (f'**Cave room**\n{table_text(lookaround.CAVE_ODDS)}\n\n'
-                          f'**Cave depth** (IV++ and up share one)\n{rooms}\n\n'
+                          f'**Cave depth**\n{rooms}\n\n'
                           f'**Cleansing Pool**\n{pool}\n\n'
                           f'**Lunar Shrine:** {lookaround.SHRINE_CHANCE:.0%} to give an item\n'
                           f'**Guarded pods:** {lookaround.GUARDED_PODS[0]}-{lookaround.GUARDED_PODS[1]} pods\n'
@@ -109,10 +116,9 @@ def enemy_odds_text(tier):
     return f'**Enemy fights at Tier {empact.TIERS[tier]["name"]}**\n' + '\n'.join(lines)
 
 
-class OddsView(discord.ui.View):
-    def __init__(self, viewer_id, make_embed):
-        super().__init__(timeout=180)
-        self.viewer_id = viewer_id
+class OddsView(Window):
+    def __init__(self, owner, make_embed, channel_id):
+        super().__init__(owner, channel_id, 'odds')
         self.make_embed = make_embed
         for name in odds_pages():
             button = discord.ui.Button(label=name, style=discord.ButtonStyle.secondary, row=0)
@@ -127,12 +133,9 @@ class OddsView(discord.ui.View):
 
         select.callback = callback
         self.add_item(select)
-
-    async def interaction_check(self, interaction):
-        if interaction.user.id != self.viewer_id:
-            await interaction.response.send_message("This isn't yours.", ephemeral=True)
-            return False
-        return True
+        close = discord.ui.Button(label='Close odds', style=discord.ButtonStyle.danger, row=2)
+        close.callback = self.close
+        self.add_item(close)
 
     def make_page(self, name):
         async def callback(interaction):
@@ -212,15 +215,15 @@ def register_admin(bot, create_fancy_embed, owner_ids):
 
     @bot.command()
     async def odds(ctx):
-     #   if ctx.author.id not in owner_ids:
-      #      await reply(ctx, "You don't have permission to use this command.")
-       #     return
-
         def make_embed(text):
             return create_fancy_embed(ctx.author, discord.Color.dark_red(), 'Odds', text)
 
-        view = OddsView(ctx.author.id, make_embed)
-        await ctx.send(embed=make_embed(odds_pages()['Look around']), view=view)
+        view = OddsView(ctx.author, make_embed, ctx.channel.id)
+        await open_window(ctx, make_embed(odds_pages()['Look around']), view)
+        if ctx.channel.id in clearing.communal_channels():
+            await asyncio.sleep(clearing.COMMUNAL_WINDOW_TIME)
+            if not view.is_finished():
+                await view.shut()
 
     @bot.command()
     async def restock(ctx, user: Union[discord.Member, discord.User] = None):
@@ -246,7 +249,7 @@ def register_admin(bot, create_fancy_embed, owner_ids):
             return create_fancy_embed(ctx.author, discord.Color.dark_red(), 'Ego', text)
 
         view = WipeView(ctx.author.id)
-        text = f"Wipe **{user.display_name}**'s coins, items, equipment and timers? This can't be undone."
+        text = f"Wipe **{user.display_name}**'s coins, items, equipment, win bonus and timers? This can't be undone."
         message = await ctx.send(embed=embed(text), view=view)
         await view.wait()
         if not view.confirmed:

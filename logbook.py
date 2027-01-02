@@ -1,5 +1,8 @@
+import asyncio
 from typing import Final
 import discord
+import clearing
+import empact
 import enemies
 import items
 from replies import Window, open_window
@@ -8,34 +11,36 @@ from replies import Window, open_window
 DESCRIPTIONS: Final[dict] = {
     'purity': 'Your chance effects get 1 reroll (+1 per extra) and keep the best result. This covers your hits, '
               'item and equipment chances, and finding nothing on a look around.',
-    'convergence': 'Gain 1 extra bomb (+1 per extra) when you orbit, but orbit then recharges for 1 round. '
-                   'You cannot go over your storage.',
-    'ego': 'Your bombs deal 0.25 more damage (+0.25 per extra) but have 10% less chance to hit (+5% per extra). '
-           'Hit chance cannot drop below 10%.',
-    'tithe': 'You cannot guard, but gain a forcefield as large as your max health (10, less with Shaped Glass). '
-             'At 100% it resists 30% of damage (+5% per extra, '
-             'up to 80%), fading as the forcefield drains. Healing does not restore it.',
-    'transcendence': 'Your bomb storage is 1 larger (+1 per extra), but you can only throw up to half your '
-                     'storage at once, rounded down.',
+    'convergence': 'Your secondary can be used 1 more time in a turn (+1 per extra), but each use takes 1 more '
+                   'round to recharge (+1 per extra). Spent uses all come back together. Orbit is your secondary; ',
+    'ego': 'Your base damage is 0.4 higher (+0.4 per extra) but your hits have 10% less chance to hit (+5% per '
+           'extra), Hit chance cannot drop below 10%.',
+    'tithe': 'Your Guard raises a forcefield instead, costing no bombs. It is as large as your max health. '
+             'it takes everything that round, and keeps its damage until the battle ends. At '
+             '100% it resists 10% of damage (+2% per extra, up to 90%), fading as it drains.',
+    'transcendence': 'All your health becomes shield and you get 10% more (+5% per extra). They regain 5% '
+                     'each round you are not hit, but it cannot be healed.',
     'light_pauldron': 'Use your equipment 1 more time per fight (+1 per extra), with at least 2 rounds between uses.',
-    'stone_pauldron': 'Each bomb you block with has a 40% chance (+5% per extra) not to be used up.',
-    'corpsebloom': 'Each successful hit has a 10% chance (+2% per extra) to heal 1 health.',
+    'stone_pauldron': 'Guarding is 10% stronger (+5% per extra)',
+    'corpsebloom': 'Each successful hit has a 10% chance (+2% per extra) to heal 1 health. All your healing, '
+                   'arrives a round late.',
     'crown': 'Lunar coins you earn are doubled (+0.25x per extra) and coins you lose are doubled (+0.25x per extra). '
              'Buying, selling and trading are not affected.',
-    'glass': 'Each bomb that hits has a 5% chance (+5% per extra) to hit once more, but you lose 0.5 max health '
-             '(+0.5 per extra). You can hold up to 19.',
-    'pearl': 'Gain 2 max health (+1 per extra). Only from a Cleansing Pool. Cannot be sold.',
+    'glass': 'Every hit that does damage has a 5% chance (+5% per extra) to hit once more, but you lose 0.5 max '
+             'health (+0.5 per extra). You can hold up to 19.',
+    'pearl': 'Gain 0.5 max health (+0.5 per extra). Only from a Cleansing Pool. Cannot be sold.',
     'irradiant': 'Health and damage are 10% higher (+5% per extra), applied after all other items. Hit and item '
-                 'chances are 5% higher, with each extra adding less, up to 25%. Also +1 bomb storage and +1 bomb '
-                 'per orbit for each. Only from a Cleansing Pool. Cannot be sold.',
+                 'chances are 5% higher, with each extra adding less, up to 25%. '
+                 'Only from a Cleansing Pool. Cannot be sold.',
     'gland': "Summon a Beetle Guard ally. Takes your turn, 1 use per fight (+1 per extra), up to 2 guards at once, "
              '8 round recharge, not in the first 3 rounds. Drops from the Beetle Queen. Can be traded, not sold.',
     'armor': "Each time you're hit you gain Rage until the battle ends: +1% damage and hit chance (+1% per extra). "
              "Rage can't raise hit chance above 80%. Drops from the Elder Lemurian. Can be traded, not sold.",
     'planula': 'When you take damage, 20% chance to heal 10% (+3.5% per extra) of it. Drops from the Grandparent. '
                'Can be traded, not sold.',
-    'disciple': 'When you Wait, send 1-2 minor wisps (+1 to the max per extra). Each has a 50% chance to hit for 0.6 damage, '
-                'then stays 1 round with a 15% chance to hit again for 0.4. Drops from the Grovetender. Can be '
+    'disciple': 'When you Wait, send 1-2 minor wisps (+1 to the max per extra). Each has a 50% chance to hit for 300% of your base '
+                'damage, then stays 1 round with a 15% chance to hit again for 100%.'
+                'Drops from the Grovetender. Can be '
                 'traded, not sold.',
     'effigyofgrief': 'Each enemy has a 50% chance (25% if already crippled) to be crippled for 8 rounds, making its '
                      'cooldowns 1 round longer. Repeat uses stack and all end with the first. Does not take your turn.',
@@ -56,6 +61,7 @@ FAMILY_LINES: Final[dict] = {
     'Beetle': (('beetle', 'guard', 'queen'), 'The ground begins to shift beneath you..'),
     'Planula': (('child', 'parent', 'grandparent'), 'The earth shifts and changes..'),
     'Wisp': (('lesser', 'greater', 'grovetender'), 'The air begins to burn..'),
+    'Chimera': (empact.LUNAR, 'The bulwark begins to falter..'),
 }
 
 
@@ -161,3 +167,7 @@ def register_logbook(bot, create_fancy_embed):
     async def logbook(ctx):
         view = LogbookView(ctx.author, make_embed, ctx.channel.id)
         await open_window(ctx, view.list_embed(), view)
+        if ctx.channel.id in clearing.communal_channels():
+            await asyncio.sleep(clearing.COMMUNAL_WINDOW_TIME)
+            if not view.is_finished():
+                await view.shut()

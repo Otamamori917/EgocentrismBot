@@ -4,7 +4,7 @@ from discord.ext import commands
 
 EDIT_RANGE: Final[int] = 5
 WINDOW_TIME: Final[int] = 180
-WINDOWS: Final[tuple] = ('inventory', 'logbook')
+WINDOWS: Final[tuple] = ('inventory', 'logbook', 'odds')
 BLOCKED: Final[tuple] = ('lookaround', 'duel', 'quickdraw', 'trade', 'help')
 
 last_replies: dict = {}

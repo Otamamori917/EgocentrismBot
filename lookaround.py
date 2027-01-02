@@ -13,7 +13,7 @@ import items
 import safety
 from enemies import ENEMIES
 from battle import Enemy, Fight
-from games import busy_players, fire_select
+from games import times_select, busy_players, fire_select
 from logbook import describe
 from replies import Window, open_window, reply
 
@@ -42,7 +42,7 @@ REROLL_COST: Final[int] = 4
 BASE_ODDS: Final[tuple] = (('nothing', 35), ('coins', 25), ('enemy', 20), ('interact', 15), ('portal', 5))
 INTERACT_ODDS: Final[tuple] = (('pod', 65.5), ('shrine', 15), ('cave', 10), ('guarded', 4.5), ('pool', 5))
 SEER_COST: Final[int] = 8
-SEER_ODDS: Final[tuple] = (('pod', 30), ('shrine', 30), ('cave', 18), ('guarded', 14), ('pool', 8))
+SEER_ODDS: Final[tuple] = (('pod', 32.5), ('shrine', 32.5), ('cave', 18), ('guarded', 14), ('pool', 3))
 SEER_NAMES: Final[dict] = {
     'pod': f'{economy.POD} Lunar Pod',
     'shrine': f'{economy.SHRINE} Lunar Shrine',
@@ -60,7 +60,8 @@ POOL_ODDS: Final[dict] = {
     'rare': (('nothing', 50), ('pearl', 45), ('irradiant', 5)),
 }
 CAVE_ROOMS: Final[dict] = {1: (3, 5), 2: (5, 8), 3: (7, 11), 4: (9, 14), 5: (11, 17), 6: (14, 20)}
-CAVE_ROOMS.update({number: CAVE_ROOMS[6] for number in empact.TIERS if number > 6})
+CAVE_STEP: Final[int] = 3
+CAVE_EXTRA_SCORE: Final[int] = 160
 CAVE_ODDS: Final[tuple] = (('nothing', 40), ('coins', 35), ('fight', 15), ('pod', 10))
 FAMILIES: Final[dict] = {
     'Lemurian': ('lemurian', 'elder'),
@@ -91,7 +92,7 @@ FIGHT_RULES: Final[str] = (
     'You and the enemies move at the same time each round.\n\n'
     '**Fire** - Pick how many bombs to throw from the list. Each can miss.\n'
     f'**Orbit** - Gain {combat.ORBIT_GAIN} bombs, up to {combat.MAX_BOMBS}.\n'
-    '**Guard** - Block incoming damage. Each bomb blocks up to 1 damage and is used up. You need a bomb to guard.\n'
+    '**Guard** - Block incoming damage. Each bomb blocks up to 1 damage and is used up. You need a bomb to guard. With Tithe of Glass, Guard raises your forcefield instead and costs no bombs.\n'
     '**Equipment** - Some end your turn, others let you still pick a move.\n'
     '**Wait** - Do nothing.\n'
     '**Target** - With several enemies, choose one before you fire.\n'
@@ -150,6 +151,14 @@ class Session:
         return f'You sold {items.label(key)} for {price} {economy.COIN}.'
 
 
+def cave_rooms(tier, power=0):
+    if tier <= 6:
+        return CAVE_ROOMS[tier]
+    extra = CAVE_STEP * (tier - 6 + max(0, power - empact.TIERS[max(empact.TIERS)]['score']) // CAVE_EXTRA_SCORE)
+    low, high = CAVE_ROOMS[6]
+    return low + extra, high + extra
+
+
 def pick(table):
     return random.choices([name for name, _ in table], weights=[weight for _, weight in table])[0]
 
@@ -170,6 +179,36 @@ def penalty_of(fight, tier):
 
 def prize_of(fight, tier):
     return empact.scale(sum(enemy.stats['win'] for enemy in fight.enemies), empact.TIERS[tier]['reward'])
+
+
+def record_win(session, fight, cave=False):
+    if session.test:
+        return ''
+    bonus, streak = economy.get_record(session.user_id)
+    points = sum(empact.RANK_POINTS.get(enemy.stats['rank'], 0)
+                 for enemy in fight.enemies if enemy.kind in ENEMIES and enemy.hp <= 0)
+    gain = empact.win_gain(points, fight.starting, fight.beaten_in or fight.rounds, streak, cave)
+    economy.set_record(session.user_id, bonus + gain, streak + 1)
+    return f'+{gain} empact (streak {streak + 1})'
+
+
+def record_loss(session):
+    if session.test:
+        return ''
+    bonus, streak = economy.get_record(session.user_id)
+    lost = empact.loss_of(bonus)
+    economy.set_record(session.user_id, bonus - lost, 0)
+    if lost:
+        return f'-{lost} empact, streak reset'
+    return 'Streak reset' if streak else ''
+
+
+def record_run(session):
+    bonus, streak = economy.get_record(session.user_id)
+    if session.test or not streak:
+        return ''
+    economy.set_record(session.user_id, bonus, 0)
+    return 'Streak reset'
 
 
 def roll_seers():
@@ -213,7 +252,8 @@ def spawn_enemies(kind=None, tier=1, power=None, group=None):
     forced = {'elder': ('elder',), 'lemurians': ('lemurian', 'lemurian'), 'lemurian': ('lemurian',),
               'beetle': ('beetle',), 'guard': ('guard',), 'queen': ('queen',),
               'child': ('child',), 'parent': ('parent',), 'grandparent': ('grandparent',),
-              'lesser': ('lesser',), 'greater': ('greater',), 'grovetender': ('grovetender',)}
+              'lesser': ('lesser',), 'greater': ('greater',), 'grovetender': ('grovetender',),
+              **{kind: (kind,) for kind in empact.LUNAR}}
     group = group or forced.get(kind)
     if group is None:
         group = empact.encounter(tier)
@@ -278,12 +318,19 @@ class FightView(OwnerView):
             self.add_item(select)
         if morph:
             for move in player.usable():
-                self.add_choice(move if move.isupper() else move.title(), move, discord.ButtonStyle.primary)
+                if (move == player.secondary_action() and player.count('convergence') and player.charges() > 1
+                        and not player.barrage):
+                    self.add_times(move, player.charges())
+                else:
+                    self.add_choice(move if move.isupper() else move.title(), move, discord.ButtonStyle.primary)
         else:
             if player.can('fire'):
                 self.add_fire(player.throw_limit())
             if player.can('orbit'):
-                self.add_choice('Orbit', 'orbit', discord.ButtonStyle.primary)
+                if player.count('convergence') and player.charges() > 1:
+                    self.add_times('orbit', player.charges())
+                else:
+                    self.add_choice('Orbit', 'orbit', discord.ButtonStyle.primary)
             if player.can('guard'):
                 self.add_choice('Guard', 'guard', discord.ButtonStyle.secondary)
         if player.can_summon():
@@ -291,7 +338,8 @@ class FightView(OwnerView):
                             discord.PartialEmoji.from_str(items.icon('gland')))
         if player.equipment_ready() and not use_equipment:
             self.add_equipment()
-        self.add_choice('Wait', 'wait', discord.ButtonStyle.secondary)
+        if not (morph and player.committed()):
+            self.add_choice('Wait', 'wait', discord.ButtonStyle.secondary)
         self.add_help()
 
     def add_help(self):
@@ -310,6 +358,20 @@ class FightView(OwnerView):
             if self.is_finished():
                 return
             self.choice = 'fire'
+            self.amount = int(select.values[0])
+            self.stop()
+            await interaction.response.defer()
+
+        select.callback = callback
+        self.add_item(select)
+
+    def add_times(self, move, charges):
+        select = times_select(move, charges)
+
+        async def callback(interaction):
+            if self.is_finished():
+                return
+            self.choice = move
             self.amount = int(select.values[0])
             self.stop()
             await interaction.response.defer()
@@ -343,21 +405,28 @@ class FightView(OwnerView):
 def stat_lines(user_id):
     counts = economy.get_items(user_id)
     player = combat.Player('You', counts, economy.get_equipment(user_id))
-    limit = player.max_bombs // 2 if player.count('transcendence') else player.max_bombs
     power = empact.score(user_id)
+    bonus, streak = economy.get_record(user_id)
     kind = economy.get_morph(user_id)
     morph = battle.Morph(kind, 'You', counts, economy.get_equipment(user_id)) if kind in ENEMIES else None
-    lines = [f'**Empact:** {power} (Tier {empact.TIERS[empact.tier(power)]["name"]})']
+    lines = [f'**Empact:** {power} (Tier {empact.TIERS[empact.tier(power)]["name"]}) - {power - bonus} from items, '
+             f'{bonus} from wins',
+             f'**Win streak:** {streak}']
     if morph:
         lines.append(f'**Playing as:** {morph.stats["emoji"]} {ENEMIES[kind]["name"]}')
-    lines.append(f'**Health:** {(morph or player).max_hp:g}')
+    lines.append(f'**{"Shield" if player.blue else "Health"}:** {(morph or player).max_hp:g}')
     if player.shield_max:
-        lines.append(f'**Forcefield:** {(morph or player).shield_max:g} ({player.resist:.0%} resist when full)')
-    lines += [f'**Damage per hit:** {player.damage:g}',
+        lines.append(f'**Forcefield (raised by Guard):** {(morph or player).shield_max:g} ({player.resist:.0%} resist when full)')
+    lines += [f'**Base damage:** {(morph or player).damage:g}',
               f'**Hit chance:** {player.hit_chance:.0%}',
-              f'**Bomb storage:** {player.max_bombs} (throw up to {limit})',
-              f'**Bombs per orbit:** {player.orbit_gain}' + (', 1 round recharge' if player.count('convergence') else ''),
-              f'**Can guard:** {"No" if player.tithe else "Yes"}']
+              f'**Bomb storage:** {player.max_bombs}',
+              f'**Bombs per orbit:** {player.orbit_gain}',
+              f'**Guard:** {"Forcefield" if player.tithe else "Bombs"}']
+    stacks = player.count('convergence')
+    if stacks:
+        secondary = (ENEMIES[kind]['secondary'] if morph else 'orbit').title()
+        extra = 'no added recharge' if morph and morph.kin else f'+{stacks} round recharge each'
+        lines.append(f'**{secondary}:** {1 + stacks} uses, {extra}')
     glass = player.chance(player.stacked('glass', combat.GLASS_CHANCE, combat.GLASS_STEP))
     if glass:
         lines.append(f'**Extra hit chance:** {glass:.0%}')
@@ -367,9 +436,8 @@ def stat_lines(user_id):
     heal = player.chance(player.stacked('corpsebloom', 0.10, 0.02))
     if heal:
         lines.append(f'**Heal on hit chance:** {heal:.0%}')
-    keep = 0 if player.tithe else player.chance(player.stacked('stone_pauldron', 0.40, 0.05))
-    if keep:
-        lines.append(f'**Keep bomb on block:** {keep:.0%}')
+    if player.stone:
+        lines.append(f'**Stone Flux:** guarding is {player.stone:.0%} stronger')
     if player.equipment:
         lines.append(f'**Equipment uses per fight:** {player.uses}')
     if player.rerolls:
@@ -386,10 +454,9 @@ def stat_lines(user_id):
     if counts.get('gland'):
         lines.append(f"**Queen's Gland uses per fight:** {counts['gland']}")
     if morph:
-        bomb_lines = ('**Damage per hit', '**Hit chance', '**Bomb', '**Can guard', '**Extra hit', '**Keep bomb')
+        bomb_lines = ('**Hit chance', '**Bomb', '**Guard:')
         lines = [line for line in lines if not line.startswith(bomb_lines)]
-        lines.append(f'**Damage:** x{player.damage:g}')
-        lines.append(f'**Hit chance bonus:** {player.hit_chance - combat.HIT_CHANCE:+.0%}')
+        lines.append(f'**Hit chance:** {morph.accuracy * morph.chance_boost:.0%} of normal')
     crowns = counts.get('crown', 0)
     if crowns:
         earn = economy.CROWN_EARN + economy.CROWN_EARN_STEP * (crowns - 1)
@@ -824,8 +891,8 @@ def register_lookaround(bot, create_fancy_embed):
         log, intro = combat.BattleLog(), 'Pick your move.\n\n'
         target = fight.enemies[0]
         automatic = 0
-        while fight.holding() and fight.standing():
-            if target.hp <= 0:
+        while not fight.over():
+            if target.hp <= 0 and fight.alive():
                 target = fight.alive()[0]
             if player.hp <= 0 or player.staggered() or player.dazed:
                 automatic += 1
@@ -872,27 +939,28 @@ def register_lookaround(bot, create_fancy_embed):
         outcome = await offer_item(ctx, message, session, title, f'{text}\n\nThe totem rewards you:\n', key)
         return f'{text}\n{outcome}'
 
-    def load_fighter(user_id):
+    def load_fighter(user_id, owner):
         power = empact.score(user_id)
-        player = battle.load_unit(user_id, 'You')
+        player = battle.load_unit(user_id, 'You', owner)
         return player, power, empact.tier(power)
 
     async def combat_encounter(ctx, message, session, kind):
-        player, power, tier = load_fighter(session.user_id)
+        player, power, tier = load_fighter(session.user_id, ctx.author.display_name)
         fight = Fight(spawn_enemies(kind, tier, power), player, power)
         choice = await ask(ctx, message, 'Enemy!', f'{found_text(fight)} appeared. Fight or run?',
                            (('Fight', 'fight', discord.ButtonStyle.danger),
                             ('Run', 'run', discord.ButtonStyle.secondary)))
         if choice != 'fight':
-            await finish(ctx, message, 'Enemy!', 'You got away.')
+            await finish(ctx, message, 'Enemy!', f'You got away. {record_run(session)}'.strip())
             return
         won, report = await run_fight(ctx, message, session, fight)
         if not won:
             lost = pay_penalty(session, fight, tier)
-            await finish(ctx, message, 'Defeat', f'{report}\n\nYou lost {lost} {economy.COIN}')
+            await finish(ctx, message, 'Defeat', f'{report}\n\nYou lost {lost} {economy.COIN}\n{record_loss(session)}')
             return
         prize = session.add(prize_of(fight, tier))
         result = f'{report}\n\nYou {"would win" if session.test else "won"} {prize} {economy.COIN}'
+        result = f'{result}\n{record_win(session, fight)}'.strip()
         result = await boss_drops(ctx, message, session, fight, 'Victory', result)
         result = await totem_reward(ctx, message, session, player, fight, 'Victory', result)
         await finish(ctx, message, 'Victory', result)
@@ -904,7 +972,7 @@ def register_lookaround(bot, create_fancy_embed):
         return await offer_item(ctx, message, session, title, 'The pod holds:\n', key)
 
     async def guarded_pods(ctx, message, session):
-        player, power, tier = load_fighter(session.user_id)
+        player, power, tier = load_fighter(session.user_id, ctx.author.display_name)
         pods = random.randint(*GUARDED_PODS)
         fight = Fight(spawn_enemies(None, tier, power, empact.defenders(tier)), player, power)
         choice = await ask(ctx, message, 'Guarded Pods',
@@ -912,15 +980,16 @@ def register_lookaround(bot, create_fancy_embed):
                            (('Fight', 'fight', discord.ButtonStyle.danger),
                             ('Run', 'run', discord.ButtonStyle.secondary)))
         if choice != 'fight':
-            await finish(ctx, message, 'Guarded Pods', 'You left the pods behind.')
+            await finish(ctx, message, 'Guarded Pods', f'You left the pods behind. {record_run(session)}'.strip())
             return
         won, report = await run_fight(ctx, message, session, fight)
         if not won:
             lost = pay_penalty(session, fight, tier)
-            await finish(ctx, message, 'Defeat', f'{report}\n\nYou lost {lost} {economy.COIN}')
+            await finish(ctx, message, 'Defeat', f'{report}\n\nYou lost {lost} {economy.COIN}\n{record_loss(session)}')
             return
         prize = session.add(prize_of(fight, tier))
         note = f'{report}\n\nYou {"would win" if session.test else "won"} {prize} {economy.COIN}'
+        note = f'{note}\n{record_win(session, fight)}'.strip()
         note = await boss_drops(ctx, message, session, fight, 'Guarded Pods', note)
         note = await totem_reward(ctx, message, session, player, fight, 'Guarded Pods', note)
         number = 1
@@ -975,9 +1044,9 @@ def register_lookaround(bot, create_fancy_embed):
         await finish(ctx, message, 'Cleansing Pool', f'{view.note}\n\nYou step away from the pool.')
 
     async def cave(ctx, message, session):
-        player, power, tier = load_fighter(session.user_id)
+        player, power, tier = load_fighter(session.user_id, ctx.author.display_name)
         family_name = random.choice(list(FAMILIES))
-        rooms = random.randint(*CAVE_ROOMS[tier])
+        rooms = random.randint(*cave_rooms(tier, empact.score(session.user_id)))
         choice = await ask(ctx, message, 'Cave',
                            f'You found a cave, {rooms} rooms deep.\n\n'
                            'Coins you find are only yours if you make it out. Enter?',
@@ -1026,11 +1095,13 @@ def register_lookaround(bot, create_fancy_embed):
                 if not won:
                     lost = pay_penalty(session, fight, tier)
                     await finish(ctx, message, 'Defeat', f'{report}\n\nYou lost the cave loot ({pot} '
-                                                         f'{economy.COIN}) and {lost} {economy.COIN}')
+                                                         f'{economy.COIN}) and {lost} {economy.COIN}\n'
+                                                         f'{record_loss(session)}')
                     return
                 prize = prize_of(fight, tier)
                 pot += prize
                 note = f'You won the fight. {prize} {economy.COIN} added to the loot.'
+                note = f'{note}\n{record_win(session, fight, cave=True)}'.strip()
                 note = await boss_drops(ctx, message, session, fight, 'Cave', note)
                 note = await totem_reward(ctx, message, session, player, fight, 'Cave', note)
                 if player.hp <= 0:
